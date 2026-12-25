@@ -228,8 +228,9 @@ const APART: u16 = 1 << 15;
 /// `Position::apart` without `APART` for the rooks of normal chess.
 const AT_HOME: u16 = 7 | 7 << 6;
 
-/// All-ones for the piece types that belong to `minor_hash`.
+/// All-ones for the piece types that belong to `minor_hash` and `pawn_hash`.
 const IN_MINOR_HASH: [u64; 6] = [0, !0, !0, 0, 0, !0];
+const IN_PAWN_HASH: [u64; 6] = [!0, 0, 0, 0, 0, 0];
 
 impl Position {
     pub fn startpos() -> Self {
@@ -573,12 +574,9 @@ impl Position {
     #[inline(always)]
     fn change_hash(&mut self, c: usize, pt: usize, key: u64) {
         self.hash ^= key;
-        if pt == PAWN {
-            self.pawn_hash ^= key;
-        } else {
-            self.nonpawn_hash[c] ^= key;
-            self.minor_hash ^= key & IN_MINOR_HASH[pt];
-        }
+        self.pawn_hash ^= key & IN_PAWN_HASH[pt];
+        self.nonpawn_hash[c] ^= key & !IN_PAWN_HASH[pt];
+        self.minor_hash ^= key & IN_MINOR_HASH[pt];
     }
 
     /// All pieces of both colours attacking `sq` given occupancy `occ`.
@@ -700,9 +698,7 @@ impl Position {
 
         self.stm = them;
         self.hash ^= ZOBRIST.side;
-        if us == BLACK {
-            self.fullmove += 1;
-        }
+        self.fullmove += us as u16;
         self.update_check_info();
         if self.ep != NO_SQ {
             self.settle_en_passant();

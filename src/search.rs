@@ -2073,7 +2073,7 @@ impl Worker {
         let few = if former_pv { few * lmp_mark() / 100 } else { few };
         // In check the count is not lowered for a falling evaluation: none is
         // known. (Stockfish 7 to 10 had this idea too.)
-        let few = if improving || in_check { few } else { few * lmp_worse() / 100 };
+        let few = few * if improving | in_check { 100 } else { lmp_worse() } / 100;
         // A quarter fewer; those the histories praise are tried all the same.
         // (Quanticade and Reckless have this idea too.)
         let few = few * 3 / 4;
@@ -2250,8 +2250,8 @@ impl Worker {
                 // at the start: nothing is known of any move there.)
                 if quiet {
                     let i = pos.piece_on(mv.from()) * 64 + mv.to();
-                    let unseen = |row: usize| row != CONT_NONE * 768 && hist_entry(&self.hist.cont, row + i) == 0;
-                    if unseen(at.rows[0]) && unseen(at.rows[1]) {
+                    let unseen = |row: usize| (row != CONT_NONE * 768) & (hist_entry(&self.hist.cont, row + i) == 0);
+                    if unseen(at.rows[0]) & unseen(at.rows[1]) {
                         spared += PLY / 2;
                     }
                 }
@@ -2264,11 +2264,8 @@ impl Worker {
                 }
                 // Straight back to where the piece came from, and not
                 // because something cheaper attacks it: a wasted move.
-                if quiet
-                    && !two.mv.is_none()
-                    && !two.mv.is_noisy()
-                    && mv.from() == two.mv.to()
-                    && mv.to() == two.mv.from()
+                if (mv.from() == two.mv.to()) & (mv.to() == two.mv.from()) & !two.mv.is_none() & !two.mv.is_noisy()
+                    && quiet
                     && at.danger.stake(pt, mv.from(), mv.to()) <= 0
                 {
                     spared += PLY;
