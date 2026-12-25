@@ -376,7 +376,7 @@ params! {
     f_k_late = 0, 0, 1;
     // The hard stop waits half as long again while no root move has reached
     // the window: the move at hand has just been refuted.
-    f_k_trouble = 0, 0, 1;
+    f_k_trouble = 1, 0, 1;
     // More time the more nodes a single rival of the best move took.
     f_k_rival = 0, 0, 1;
     // Less time after the reply that our line expected, more after another:
@@ -388,7 +388,7 @@ params! {
     // 30% less time with 31 or 32 men and 15% less with 27 to 30: a second
     // there buys a third of what it buys around the thirtieth move.
     // (Like idea: Triumviratus, Altair.)
-    f_k_early = 0, 0, 1;
+    f_k_early = 1, 0, 1;
     // 20% more time with 19 to 22 men and 40% more with 18 or fewer: today's
     // rule asks for little there and leaves a sixth of the clock unused.
     // Without effect with moves to go: there it would starve the last ones.
