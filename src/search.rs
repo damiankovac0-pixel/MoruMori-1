@@ -351,7 +351,8 @@ struct Histories {
     pawn: [i16; PAWN_HIST * 768],
     /// [previous move's class and piece-to (+1 empty row)][piece-to]
     cont: [i16; (CONT_NONE + 1) * 768],
-    /// [table][side][hash]
+    /// [table][hash][side]: most moves leave some of the hashes as they were,
+    /// and the entries of the side to move next are then in the same line.
     corr: Corrections,
 }
 
@@ -1193,7 +1194,7 @@ impl Worker {
             let moves = (last + self.stack[ply + SS - n].cont) as u64;
             (moves.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - corr_bits())) as usize
         };
-        let slot = |table: usize, key: usize| (table * 2 + pos.stm) * CORR_SIZE + (key & ((1 << corr_bits()) - 1));
+        let slot = |table: usize, key: usize| (table * CORR_SIZE + (key & ((1 << corr_bits()) - 1))) * 2 + pos.stm;
         [
             slot(0, pos.pawn_hash as usize),
             slot(1, pos.nonpawn_hash[WHITE] as usize),
