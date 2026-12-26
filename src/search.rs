@@ -373,6 +373,9 @@ struct Stack {
     pawns: usize,
 }
 
+/// Sets the entries of a search that confirms a null-move cut apart.
+const CONFIRMING: u64 = 0x5A3C_96E1_0F87_D24B;
+
 const EMPTY_STACK: Stack = Stack {
     static_eval: NO_SCORE,
     mv: Move::NONE,
@@ -1456,12 +1459,20 @@ impl Worker {
         self.pv_len[ply] = child + 1;
     }
 
+    /// Key of `pos` in the hash table. The search that confirms a null-move cut
+    /// has entries of its own: the others may rest on a pass, at the node itself
+    /// or behind its moves, and would answer the question they raised.
+    #[inline(always)]
+    fn key(&self, pos: &Position) -> u64 {
+        pos.table_key() ^ if self.nmp_min_ply != 0 { CONFIRMING } else { 0 }
+    }
+
     /// What the hash table holds on `pos`, the position at `ply`. Its key
     /// tells the fifty-move counter only to ten, so a mate found with a lower
     /// count may come too late for this one: then its score says nothing.
     #[inline(always)]
     fn probe(&self, pos: &Position, ply: usize) -> Option<TTEntry> {
-        let mut entry = self.sh.tt.probe(pos.table_key(), ply)?;
+        let mut entry = self.sh.tt.probe(self.key(pos), ply)?;
         if entry.score.abs() >= MATE_IN_MAX && MATE - entry.score.abs() - ply as i32 + pos.halfmove as i32 > 100 {
             entry.bound = BOUND_NONE;
         }
@@ -1479,7 +1490,7 @@ impl Worker {
             Some(e) if e.eval != NO_SCORE => e.eval,
             _ => {
                 let raw = self.evaluate(next, ply + 1);
-                self.sh.tt.store(next.table_key(), Move::NONE, NO_SCORE, raw, 0, BOUND_NONE, false, ply + 1);
+                self.sh.tt.store(self.key(next), Move::NONE, NO_SCORE, raw, 0, BOUND_NONE, false, ply + 1);
                 raw
             }
         };
@@ -1492,7 +1503,7 @@ impl Worker {
     #[inline(always)]
     fn play(&mut self, pos: &Position, next: &mut Position, mv: Move, ply: usize) {
         next.make(mv);
-        self.sh.tt.prefetch(next.table_key());
+        self.sh.tt.prefetch(self.key(next));
         self.nnue.push(ply + 1, pos, mv);
         self.stack[ply + SS].mv = mv;
         self.stack[ply + SS].cont = cont_row(pos, mv);
@@ -1622,7 +1633,7 @@ impl Worker {
                     best = beta + (best - beta) * qs_keep() / 100;
                 }
                 if entry.is_none_or(|e| e.bound == BOUND_NONE) {
-                    self.sh.tt.store(pos.table_key(), Move::NONE, best, raw_eval, 0, BOUND_LOWER, former_pv, ply);
+                    self.sh.tt.store(self.key(pos), Move::NONE, best, raw_eval, 0, BOUND_LOWER, former_pv, ply);
                 }
                 return best;
             }
@@ -1716,7 +1727,7 @@ impl Worker {
             best = beta + (best - beta) * qs_keep() / 100;
         }
         let bound = if best >= beta { BOUND_LOWER } else { BOUND_UPPER };
-        self.sh.tt.store(pos.table_key(), best_move, best, raw_eval, 0, bound, former_pv, ply);
+        self.sh.tt.store(self.key(pos), best_move, best, raw_eval, 0, bound, former_pv, ply);
         best.max(least)
     }
 
@@ -1805,10 +1816,7 @@ impl Worker {
         }
         let former_pv = self.stack[s].former_pv;
         if let Some(e) = entry {
-            // Where passing is forbidden, a null-move cut is being confirmed. A
-            // lower bound may be what a pass left there, and proves nothing.
-            let proof = ply >= self.nmp_min_ply || e.bound != BOUND_LOWER;
-            if !pv_node && e.depth >= depth && pos.halfmove < 90 && proof && e.settles(alpha, beta) {
+            if !pv_node && e.depth >= depth && pos.halfmove < 90 && e.settles(alpha, beta) {
                 // The opponent's quiet move that allowed the cut was a poor
                 // one, if it was among the first it tried.
                 if hash_blame() != 0
@@ -1856,7 +1864,7 @@ impl Worker {
                     let raw = self.evaluate(pos, ply);
                     // Keep it at once: a node cut before its end and visited
                     // again then skips the network.
-                    self.sh.tt.store(pos.table_key(), Move::NONE, NO_SCORE, raw, 0, BOUND_NONE, former_pv, ply);
+                    self.sh.tt.store(self.key(pos), Move::NONE, NO_SCORE, raw, 0, BOUND_NONE, former_pv, ply);
                     raw
                 }
             };
@@ -1973,7 +1981,7 @@ impl Worker {
                 let left = depth - r / PLY;
                 let mut next = *pos;
                 next.make_null();
-                self.sh.tt.prefetch(next.table_key());
+                self.sh.tt.prefetch(self.key(&next));
                 self.nnue.push_null(ply + 1);
                 self.stack[s].mv = Move::NONE;
                 self.stack[s].cont = CONT_NONE;
@@ -1998,7 +2006,7 @@ impl Worker {
                         let tested = (tested * (128 - null_told()) + depth * null_told()) / 128;
                         if score < MATE_IN_MAX && entry.is_none_or(|e| e.bound == BOUND_NONE || e.depth <= tested) {
                             self.sh.tt.store(
-                                pos.table_key(),
+                                self.key(pos),
                                 Move::NONE,
                                 score,
                                 raw_eval,
@@ -2062,7 +2070,7 @@ impl Worker {
                     }
                     if score >= bar {
                         self.keys.pop();
-                        self.sh.tt.store(pos.table_key(), mv, score, raw_eval, d + 1, BOUND_LOWER, former_pv, ply);
+                        self.sh.tt.store(self.key(pos), mv, score, raw_eval, d + 1, BOUND_LOWER, former_pv, ply);
                         return if score < MATE_IN_MAX { score - (bar - beta) } else { score };
                     }
                 }
@@ -2575,7 +2583,7 @@ impl Worker {
             };
             // A refuted move of a principal-variation node belongs to it.
             let keep_pv = former_pv || (!root && bound == BOUND_UPPER && tried as i32 > mark_spread() && previous.former_pv);
-            self.sh.tt.store(pos.table_key(), best_move, best_score, raw_eval, depth, bound, keep_pv, ply);
+            self.sh.tt.store(self.key(pos), best_move, best_score, raw_eval, depth, bound, keep_pv, ply);
 
             // Teach the correction tables how far off the static evaluation was.
             if !in_check
@@ -3219,6 +3227,30 @@ mod count_tests {
             w.nmp_min_ply = 2;
             let score = w.search(&next, beta - 1, beta, 5, 1, false);
             assert!(score < beta, "{fen} with a move: {score}");
+        }
+    }
+
+    /// Nor by what stands behind the moves: there the other side's nodes hold
+    /// upper bounds that rest on our passes one move further on.
+    #[test]
+    fn a_pass_behind_a_move_does_not_confirm_one() {
+        crate::tests::init();
+        for (fen, beta) in [
+            ("8/8/6p1/6N1/5k1K/5P2/8/8 w - - 1 12", 90),
+            ("8/8/4p3/4k3/3R4/2K5/1n6/8 b - - 0 6", -90),
+        ] {
+            let pos = Position::from_fen(fen).unwrap();
+            let mut w = Worker::new(0, Shared::new(16, 1));
+            for &mv in pos.legal_moves().as_slice() {
+                let mut next = pos;
+                next.make(mv);
+                w.sh.tt.store(next.table_key(), Move::NONE, -beta - 300, 0, 40, BOUND_UPPER, false, 2);
+            }
+            // Outside a confirmation they do answer.
+            assert!(w.search(&pos, beta - 1, beta, 5, 1, false) >= beta, "{fen}");
+            w.nmp_min_ply = 4;
+            let score = w.search(&pos, beta - 1, beta, 5, 1, false);
+            assert!(score < beta, "{fen}: {score}");
         }
     }
 
