@@ -582,3 +582,24 @@ fn castling_in_chess960() {
     app.send("setoption name UCI_Chess960 value false");
     assert_eq!(castle(&mut app, "1rk3r1/pppppppp/8/8/8/8/PPPPPPPP/1RK3R1 w GBgb - 0 1", "c1b1"), "c1b1");
 }
+
+/// The rules for what threads do for each other say nothing to one alone.
+#[cfg(feature = "tune")]
+#[test]
+fn helper_rules_leave_one_thread_alone() {
+    let mut app = App::start();
+    let switches: Vec<String> = app
+        .ask("uci", "uciok")
+        .iter()
+        .filter_map(|l| field(l, "name").filter(|n| n.starts_with("f_h_")).map(str::to_string))
+        .collect();
+    assert_eq!(switches.len(), 14);
+    let mut nodes = |value: usize| {
+        for name in &switches {
+            app.send(&format!("setoption name {name} value {value}"));
+        }
+        let heard = app.ask("ucinewgame\nposition startpos moves d2d4 g8f6\ngo depth 12", "bestmove");
+        number(&heard[heard.len() - 2], "nodes")
+    };
+    assert_eq!(nodes(0), nodes(1));
+}
