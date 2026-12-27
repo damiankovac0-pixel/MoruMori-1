@@ -1,15 +1,8 @@
 # NAME SWITCH,SWITCH,...   Each set is a build of its own with these as constants.
 # "all SWITCH,..." is on in every build, "off" too: for what is on for both sides of the match.
-six f_six
-replies f_v_replies
-bold f_y6_lead_bold
-lead f_t_lead
-told f_dl_told_low
-again-two f_dl_again_two
-again f_dl_again
-broken f_dr_broken
-# In every seat together: "again" may take the place of "broken", and then the difference is the price.
-pair again broken
-# Counted before on one processor, 24 orders: -1.1 +/- 0.4% and -2.0 +/- 0.5%. Here on the machines of the match.
-facts f_no_small_facts
-swing f_no_swing
+# The check of this way of pricing: in 2,000 games at 60+0.6 this rule ran at 0.957 +/- 0.003 of the base's speed (4.4% more time a node).
+near f_v_known_near
+# Two that ask the table, together.
+both f_v_replies,f_t_lead
+same f_same_reply
+after f_p4_after

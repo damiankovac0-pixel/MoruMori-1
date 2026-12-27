@@ -3,7 +3,7 @@
 name: price of sets
 on:
   push:
-    branches: ["bench/price-monday", "bench/price-trial"]    # the second is one runner for five minutes
+    branches: ["bench/price-near"]
 permissions:
   contents: read
 env:
