@@ -1,10 +1,13 @@
-# Throwaway: what sets of switches cost in speed when they play, on GitHub's runners. sets.txt: NAME SWITCH,SWITCH,...
-name: speed of sets
+# Throwaway: what sets of switches cost in time when they play, on GitHub's runners. sets.txt: NAME SWITCH,SWITCH,...
+# run.txt: COMMIT RUNNERS MINUTES CLOCK_MS. The commit has to be in the repository.
+name: price of sets
 on:
   push:
-    branches: ["bench/four-price"]
+    branches: ["bench/price-monday"]
 permissions:
   contents: read
+env:
+  LAYOUTS: 4    # orders of the functions a runner; no two runners have the same
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -13,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: p
-        run: echo "shards=$(python3 -c 'import sys; print(list(range(int(open("run.txt").read().split()[1]))))')" >> "$GITHUB_OUTPUT"
+        run: echo "shards=$(python3 -c 'print(list(range(int(open("run.txt").read().split()[1]))))')" >> "$GITHUB_OUTPUT"
   price:
     needs: plan
     strategy:
@@ -21,30 +24,36 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
       - name: Build
         run: |
-          read -r ref shards minutes plain < run.txt; echo "MINUTES=$minutes" >> "$GITHUB_ENV"
-          mkdir x && cd x && git init -q && git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$ref" && git checkout -q FETCH_HEAD
-          if [[ $plain ]]; then    # each set as constants in a build of its own, as it would play
-            echo "off none" > ../all.txt; cat ../sets.txt >> ../all.txt; mkdir ../plain
-            while read -r name on; do
-              git checkout -q src/params.rs; for n in ${on//,/ }; do sed -i "s/^    $n = 0, 0, 1;/    $n = 1, 0, 1;/" src/params.rs; done
-              cargo build --release --locked 2>&1 | grep -E "^error" -A9 || true; cp target/release/MoruMori-1 "../plain/$name"; echo "$name $("../plain/$name" bench | tail -1)"
-            done < ../all.txt
-          else
-            cargo build --release --locked --features tune
-          fi
-          lscpu | grep "Model name"
+          read -r ref shards minutes clock < run.txt; echo "MINUTES=$minutes" >> "$GITHUB_ENV"; echo "CLOCK=$clock" >> "$GITHUB_ENV"
+          command -v ld.lld || { l=$(ls /usr/bin/ld.lld-* 2>/dev/null | sort -V | tail -1); if [[ $l ]]; then sudo ln -s "$l" /usr/local/bin/ld.lld; else sudo apt-get -q update && sudo apt-get -qy install lld; fi; }
+          mkdir x && (cd x && git init -q && git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$ref" && git checkout -q FETCH_HEAD)
+          bash build.sh x sets.txt $(( ${{ matrix.shard }} * LAYOUTS )) "$LAYOUTS" 3
+          lscpu | grep "Model name"; free -m; cat /sys/kernel/mm/transparent_hugepage/enabled
       - name: Price
         run: |
-          e=x/target/release/MoruMori-1; [[ -d plain ]] && e=plain/off; for i in 1 2 3; do $e bench | tail -1; done | tee nps
+          e=plain/off.$(( ${{ matrix.shard }} * LAYOUTS )); for i in 1 2 3; do $e bench | tail -1; done | tee nps
           rate=$(( $(sed -n 's/.* \([0-9]*\) nps.*/\1/p' nps | sort -n | sed -n 2p) / 1000 ))
-          python3 price.py $e x/scripts sets.txt $rate "$MINUTES" ${{ matrix.shard }} "$(nproc)" > price-${{ matrix.shard }}.jsonl
-          wc -l price-*.jsonl
+          python3 price.py x/scripts sets.txt $rate "$MINUTES" ${{ matrix.shard }} "$(nproc)" "$LAYOUTS" "$CLOCK" > price-${{ matrix.shard }}.jsonl
+          python3 read_price.py price-*.jsonl
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: price-${{ matrix.shard }}
           path: price-*.jsonl
+  read:
+    needs: price
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: price-*
+          merge-multiple: true
+          path: all
+      - run: python3 read_price.py all/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
