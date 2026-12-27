@@ -1,10 +1,3 @@
-# NAME SWITCH,SWITCH,...   Each set is a build of its own with these as constants.
-# "all SWITCH,..." is on in every build, "off" too: for what is on for both sides of the match.
+# A trial of the workflow: one runner, two sets, five minutes. Its numbers say nothing.
 six f_six
 replies f_v_replies
-bold f_y6_lead_bold
-# R1 ...
-# R2 ...
-# Counted elsewhere to better than 0.8%:
-# facts f_no_small_facts
-# swing f_no_swing
