@@ -1,0 +1,5 @@
+# NAME SWITCH BENCH   Each is a build of its own with this switch as a constant; the bench is the one known from Linux.
+off none 1276886
+replies f_v_replies 1038790
+lead f_t_lead 1028939
+six f_six 991632
