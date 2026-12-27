@@ -3,8 +3,13 @@
 six f_six
 replies f_v_replies
 bold f_y6_lead_bold
-# R1 ...
-# R2 ...
-# Counted elsewhere to better than 0.8%:
-# facts f_no_small_facts
-# swing f_no_swing
+lead f_t_lead
+told f_dl_told_low
+again-two f_dl_again_two
+again f_dl_again
+broken f_dr_broken
+# In every seat together: "again" may take the place of "broken", and then the difference is the price.
+pair again broken
+# Counted before on one processor, 24 orders: -1.1 +/- 0.4% and -2.0 +/- 0.5%. Here on the machines of the match.
+facts f_no_small_facts
+swing f_no_swing

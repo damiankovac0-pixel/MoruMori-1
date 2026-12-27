@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 env:
-  LAYOUTS: 4    # orders of the functions a runner; no two runners have the same
+  LAYOUTS: 8    # orders of the functions a runner; no two runners have the same
 jobs:
   plan:
     runs-on: ubuntu-latest

@@ -6,7 +6,7 @@ set -euo pipefail
 if [[ ${1:-} != one ]]; then
   src=$(realpath "$1"); sets=$(realpath "$2"); mkdir -p plain
   all=$(sed -n 's/^all  *//p' "$sets")
-  { echo "off"; grep -vE '^(#|all |[[:space:]]*$)' "$sets"; } | while read -r name on; do on=${all:+$all,}$on; on=${on%,}; echo "$name ${on:-none}"; done |
+  { echo "off"; grep -vE '^(#|all |pair |[[:space:]]*$)' "$sets"; } | while read -r name on; do on=${all:+$all,}$on; on=${on%,}; echo "$name ${on:-none}"; done |
     xargs -P "$5" -L 1 bash "$0" one "$src" "$3" "$4"
   exit
 fi
