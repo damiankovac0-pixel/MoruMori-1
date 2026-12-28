@@ -1,8 +1,21 @@
-# NAME SWITCH,SWITCH,...   Each set is a build of its own with these as constants.
-# "all SWITCH,..." is on in every build, "off" too: for what is on for both sides of the match.
-# The check of this way of pricing: in 2,000 games at 60+0.6 this rule ran at 0.957 +/- 0.003 of the base's speed (4.4% more time a node).
-near f_v_known_near
-# Two that ask the table, together.
-both f_v_replies,f_t_lead
-same f_same_reply
-after f_p4_after
+# NAME STEPS BENCH   Each is a build of its own; its network is made on the runner from the one in the source (shape.py: PAIRS:K).
+# "off" is today's network, 1,024 numbers wide with threat rows of 192, and plays twice (the control).
+# A letter is a narrow shape, the letter with w the SAME network made wide again: same answers, same tree, today's shape.
+# So "pair a aw" is the price of the shape alone; a letter against "off" is the price together with that of another tree.
+off today 1276886
+# 896 wide, threat rows 128
+a -64:128 1143464
+aw -64:128,64:192 1143464
+# 896 wide, threat rows as today
+b -64:192 1021785
+bw -64:192,64:192 1021785
+# as wide as today, threat rows 128
+c 0:128 1335102
+cw 0:128,0:192 1335102
+# 768 wide, threat rows as today
+d -128:192 1043864
+dw -128:192,128:192 1043864
+pair a aw
+pair b bw
+pair c cw
+pair d dw

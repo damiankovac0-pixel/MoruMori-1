@@ -1,9 +1,9 @@
-# Throwaway: what sets of switches cost in time when they play, on GitHub's runners. sets.txt: NAME SWITCH,SWITCH,...
+# Throwaway: what narrower shapes of the network gain in time when they play, on GitHub's runners. sets.txt: NAME STEPS BENCH
 # run.txt: COMMIT RUNNERS MINUTES CLOCK_MS. The commit has to be in the repository.
-name: price of sets
+name: price of shapes
 on:
   push:
-    branches: ["bench/price-near"]
+    branches: ["bench/price-shape"]
 permissions:
   contents: read
 env:
@@ -32,6 +32,7 @@ jobs:
           read -r ref shards minutes clock < run.txt; echo "MINUTES=$minutes" >> "$GITHUB_ENV"; echo "CLOCK=$clock" >> "$GITHUB_ENV"
           command -v ld.lld || { l=$(ls /usr/bin/ld.lld-* 2>/dev/null | sort -V | tail -1); if [[ $l ]]; then sudo ln -s "$l" /usr/local/bin/ld.lld; else sudo apt-get -q update && sudo apt-get -qy install lld; fi; }
           mkdir x && (cd x && git init -q && git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$ref" && git checkout -q FETCH_HEAD)
+          python3 -c "import numpy" 2> /dev/null || { sudo apt-get -q update && sudo apt-get -qy install python3-numpy; }
           bash build.sh x sets.txt $(( ${{ matrix.shard }} * LAYOUTS )) "$LAYOUTS" 3
           lscpu | grep "Model name"; free -m; cat /sys/kernel/mm/transparent_hugepage/enabled
       - name: Price
