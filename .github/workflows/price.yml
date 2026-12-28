@@ -3,7 +3,7 @@
 name: price of sets
 on:
   push:
-    branches: ["bench/price-near"]
+    branches: ["bench/price-last"]
 permissions:
   contents: read
 env:

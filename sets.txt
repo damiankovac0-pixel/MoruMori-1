@@ -1,8 +1,6 @@
 # NAME SWITCH,SWITCH,...   Each set is a build of its own with these as constants.
 # "all SWITCH,..." is on in every build, "off" too: for what is on for both sides of the match.
-# The check of this way of pricing: in 2,000 games at 60+0.6 this rule ran at 0.957 +/- 0.003 of the base's speed (4.4% more time a node).
-near f_v_known_near
-# Two that ask the table, together.
-both f_v_replies,f_t_lead
-same f_same_reply
-after f_p4_after
+# The last three prices for the match, in the tree that will play. The first gets a seat only at 3% less time a node or more.
+guess f_e_guess
+replies f_v_replies
+floor f_y6_draw_floor
