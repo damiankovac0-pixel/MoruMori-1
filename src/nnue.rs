@@ -951,6 +951,8 @@ pub struct Accumulators {
     memory: Own<Memory>,
     /// The part of the network asked last.
     part: usize,
+    /// What is on in this stretch of nodes (src/turns.rs).
+    pub form: u8,
     /// The network the cache was filled from.
     cache_net: *const Network,
     /// Its maps, for `push`, which does not see it.
@@ -1263,6 +1265,7 @@ impl Accumulators {
         Accumulators {
             memory: Memory::new(),
             part: 0,
+            form: !0,
             cache_net: std::ptr::null(),
             #[cfg(not(threats))]
             maps: Maps::read(&[0; HEADER]),

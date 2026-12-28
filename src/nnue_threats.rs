@@ -641,7 +641,7 @@ impl Accumulators {
     /// in one pass.
     #[inline(always)]
     fn step<const N: usize>(&mut self, net: &Part, ply: usize, persps: [usize; N], mut fuse: Option<(&mut sparse::Input, usize)>) {
-        let Accumulators { memory, part, .. } = self;
+        let Accumulators { memory, part, form, .. } = self;
         let Memory { stack, cache, lifted } = &mut **memory;
         let cache = &mut cache[*part * 4 * INPUT_BUCKETS..];
         let (before, after) = stack.split_at_mut(ply);
@@ -666,7 +666,7 @@ impl Accumulators {
         // ply without the piece that moves. A piece that moves for the first
         // time leaves only a mark. (Not a king, whose step may change the view.)
         let mut start = None;
-        if N == 2 && matches!(e.th.mv.flag(), QUIET | DOUBLE_PUSH | CAPTURE) && type_of(e.sub[0].0 as usize) != KING {
+        if N == 2 && *form & crate::turns::LIFTED != 0 && matches!(e.th.mv.flag(), QUIET | DOUBLE_PUSH | CAPTURE) && type_of(e.sub[0].0 as usize) != KING {
             let sq = e.sub[0].1;
             let place = Place::of(sq, *part);
             if let Some(i) = before.places.iter().position(|&p| p == place) {
@@ -961,7 +961,7 @@ impl Accumulators {
             count!(VIEWS, 2);
             let mut i = from[0] + 1;
             while i < ply {
-                if self.takes_back(net, i + 1) {
+                if self.form & crate::turns::RECAPTURE != 0 && self.takes_back(net, i + 1) {
                     self.recapture(net, i + 1, (i + 1 == ply).then_some((&mut l1, pos.stm)));
                     i += 1;
                 } else if !self.memory.stack[i].passed {

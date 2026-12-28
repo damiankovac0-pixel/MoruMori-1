@@ -661,6 +661,8 @@ pub struct Worker {
     /// whose scores a network learns: with the factors in the rows it would
     /// learn them, and the engine would multiply by them once more.
     pub own_size: bool,
+    /// What is on in this stretch of nodes (src/turns.rs).
+    pub form: u8,
 }
 
 /// Chances to win, draw and lose, in thousandths, of the side to move with
@@ -1417,6 +1419,7 @@ impl Worker {
             borrowed: 0,
             lot: LeafLot::default(),
             own_size: false,
+            form: 0,
         }
     }
 
@@ -1574,6 +1577,10 @@ impl Worker {
         for slot in self.corr_slots_after(pos, mv, ply) {
             prefetch(self.hist.corr.as_ptr().wrapping_add(slot));
         }
+        if self.form & crate::turns::MINOR != 0 && (pos.pieces[KNIGHT] | pos.pieces[BISHOP] | pos.pieces[KING]) & bit(mv.from()) != 0 {
+            let slot = Self::corr_slot(3, pos.stm ^ 1, (pos.minor_hash ^ pos.key_moved(mv)) as usize);
+            prefetch(self.hist.corr.as_ptr().wrapping_add(slot));
+        }
     }
 
     /// How far the static evaluation has lately been wrong in positions that
@@ -1609,6 +1616,10 @@ impl Worker {
     }
 
     fn check_stop(&mut self) {
+        if self.nodes % CHECK_NODES == 0 && let Some(turns) = &mut *crate::turns::TURNS.lock().unwrap() {
+            self.form = turns.next();
+            self.nnue.form = self.form;
+        }
         self.sh.nodes[self.id].store(self.nodes, Relaxed);
         #[cfg(single)]
         crate::single::hear(&self.sh);
@@ -2769,7 +2780,9 @@ impl Worker {
             // other.)
             if seen > 1 && let Some(m) = picker.upcoming() {
                 self.sh.tt.prefetch(pos.table_key_after(m));
-                self.prefetch_corr_after(pos, m, ply);
+                if self.form & crate::turns::EARLY != 0 {
+                    self.prefetch_corr_after(pos, m, ply);
+                }
             }
             let mut next = *pos;
             self.play(pos, &mut next, mv, ply);
@@ -3176,6 +3189,8 @@ impl Worker {
         self.start = limits.start.unwrap_or_else(Instant::now);
         self.node_time = limits.node_time;
         self.nodes = 0;
+        self.form = crate::turns::TURNS.lock().unwrap().as_mut().map_or(!0, |turns| turns.begin());
+        self.nnue.form = self.form;
         self.stopped = false;
         self.stack = [EMPTY_STACK; MAX_PLY + SS + 4];
         self.hist.low.fill(0);
