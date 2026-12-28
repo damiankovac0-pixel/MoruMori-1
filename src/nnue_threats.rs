@@ -27,6 +27,9 @@
 //!
 //! - Moves of the same piece begin alike: it leaves its square. What is left
 //!   then is kept when a second one comes (`lift`), and the next start there.
+//! - A piece that lands and is taken at once, on a ply that nobody has evaluated,
+//!   never lands: both moves are one step (`recapture`), and what came with it
+//!   and went with it is not looked up.
 //!
 //! Ideas that Stockfish has too: both views in one pass (`step`), the refresh
 //! by comparing whole boards (`changed`), and a change of bucket without a
@@ -783,6 +786,96 @@ impl Accumulators {
         }
     }
 
+    /// Whether the move that led to `ply` took the piece that the move before
+    /// had just put down, and `recapture` can take both together.
+    #[inline(always)]
+    fn takes_back(&self, net: &Part, ply: usize) -> bool {
+        let [first, e] = &self.memory.stack[ply - 1..=ply] else { unreachable!() };
+        let (one, two) = (first.th.mv, e.th.mv);
+        // (A king may recapture if its view stays. No other king is concerned.)
+        let stays = |p: usize| view(&net.maps, p, first.th.ksq[p] as usize) == view(&net.maps, p, e.th.ksq[p] as usize);
+        !first.passed
+            && !e.passed
+            && two.flag() == CAPTURE
+            && one.to() == two.to()
+            && matches!(one.flag(), QUIET | DOUBLE_PUSH | CAPTURE)
+            && stays(WHITE)
+            && stays(BLACK)
+    }
+
+    /// Both views of `ply` from those two moves before it (`takes_back`), as
+    /// `step` with the move before. The ply between stays as it was.
+    #[inline(never)]
+    fn recapture(&mut self, net: &Part, ply: usize, mut fuse: Option<(&mut sparse::Input, usize)>) {
+        let Accumulators { memory, part, .. } = self;
+        let (before, after) = memory.stack.split_at_mut(ply - 1);
+        let before = &before[last_move(before, ply - 2)];
+        let [first, e] = &mut after[..2] else { unreachable!() };
+        let views = [WHITE, BLACK].map(|p| view(&net.maps, p, e.th.ksq[p] as usize));
+        // SAFETY: neither is a null move, so `push_threats` wrote both.
+        let (prev, then) = unsafe { (first.th.prev.assume_init_ref(), e.th.prev.assume_init_ref()) };
+        // The piece that lands and goes again is in no row but the first.
+        let mut gone = [first.sub[0], e.sub[0], first.sub[1]];
+        let gone = &mut gone[..1 + first.n_sub as usize];
+        if sparse::AHEAD > 0 {
+            for persp in [WHITE, BLACK] {
+                for &(piece, sq) in gone.iter().chain(&e.add[..1]) {
+                    let r = row(net, feature(persp, views[persp], piece as usize, sq as usize));
+                    sparse::prefetch_lines::<{ sparse::AHEAD }>(r.as_ptr());
+                }
+            }
+        }
+        // (The move's own changes are still to be found when they are asked for.)
+        e.th.waiting = true;
+        threats::record_recapture(prev, first.th.mv, e.th.mv.from(), &mut e.th.deltas);
+        let mut adds = [[const { MaybeUninit::<*const i8>::uninit() }; MAX_DELTAS + PAIR_CHANGES + 8]; 2];
+        let mut subs = [[const { MaybeUninit::<*const i8>::uninit() }; MAX_DELTAS + PAIR_CHANGES + 8]; 2];
+        #[cfg_attr(not(pawn_pairs), allow(unused_mut))]
+        let (mut na, mut ns) = threat_rows(net, &e.th.deltas, 0..e.th.deltas.n, [WHITE, BLACK], views, &mut adds, &mut subs);
+        #[cfg(pawn_pairs)]
+        Skeletons::over(prev, then, e.th.mv).changes(|c| {
+            let plus = c.add() as usize;
+            for k in [WHITE, BLACK] {
+                let r = pair_row(net, pawn_pairs::index(k, views[k].flip, c));
+                sparse::prefetch_narrow(r);
+                adds[k][na[k]].write(r);
+                subs[k][ns[k]].write(r);
+                na[k] += plus;
+                ns[k] += plus ^ 1;
+            }
+        });
+        let lost = if net.castles { prev.castling_lost(first.th.mv) | then.castling_lost(e.th.mv) } else { 0 };
+        for persp in [WHITE, BLACK] {
+            count!(PLIES, 1);
+            let own = 2 * *part + persp;
+            e.computed[own] = true;
+            let (add, sub, mut ns) = (&mut adds[persp], &mut subs[persp], ns[persp]);
+            let threat = (na[persp], ns);
+            count!(THREAT_ROWS, threat.0 + threat.1);
+            let w = |piece: u8, sq: usize| row(net, feature(persp, views[persp], piece as usize, sq)).as_ptr();
+            add[threat.0].write(w(e.add[0].0, e.add[0].1 as usize));
+            for &(piece, sq) in gone.iter() {
+                sub[ns].write(w(piece, sq as usize));
+                ns += 1;
+            }
+            let mut lost = lost;
+            while lost != 0 {
+                let sq = pop_lsb(&mut lost);
+                sub[ns].write(w(castling_man(sq), sq));
+                ns += 1;
+            }
+            count!(PIECE_ROWS, 1 + ns - threat.1);
+            let (add, sub) = unsafe { (add[..threat.0 + 1].assume_init_ref(), sub[..ns].assume_init_ref()) };
+            let (out, src) = (&mut e.vals[own], &before.vals[own]);
+            match &mut fuse {
+                Some((l1, stm)) => {
+                    sparse::update_transform_rows(out, src, add, sub, threat, l1, (persp ^ *stm) * (HIDDEN / 2))
+                }
+                None => sparse::apply_rows(out, src, add, sub, threat),
+            }
+        }
+    }
+
     /// The nearest ply at or above `ply`, the ply of `pos`, where the view is
     /// computed. If a mirror change lies on the way there, the view is rebuilt
     /// at that ply first: rebuilt at `ply`, it would have to be again for every
@@ -866,12 +959,19 @@ impl Accumulators {
         };
         if from[0] == from[1] && from[0] < ply {
             count!(VIEWS, 2);
-            for i in from[0] + 1..ply {
-                if !self.memory.stack[i].passed {
+            let mut i = from[0] + 1;
+            while i < ply {
+                if self.takes_back(net, i + 1) {
+                    self.recapture(net, i + 1, (i + 1 == ply).then_some((&mut l1, pos.stm)));
+                    i += 1;
+                } else if !self.memory.stack[i].passed {
                     self.step(net, i, [WHITE, BLACK], None);
                 }
+                i += 1;
             }
-            self.step(net, ply, [WHITE, BLACK], Some((&mut l1, pos.stm)));
+            if i == ply {
+                self.step(net, ply, [WHITE, BLACK], Some((&mut l1, pos.stm)));
+            }
         } else {
             for persp in [WHITE, BLACK] {
                 self.evaluate_view(net, pos, ply, persp, from[persp], &mut l1);
@@ -1112,6 +1212,95 @@ mod tests {
         }
         eprintln!("{checked} checks; quiet moves and captures of a lifted piece, across a border, lifted: {met:?}");
         assert!(checked > 50_000 && met[0] > 10_000 && met[1] > 1_000 && met[3] > 5_000, "{checked} {met:?}");
+    }
+
+    /// Captures that take back what has just moved, with and without the ply
+    /// between asked for before or afterwards, alone and in chains, among
+    /// every other kind of move.
+    #[test]
+    fn recaptures_are_exact() {
+        crate::attacks::init();
+        let net = random_network(0x7ECA);
+        let mut rng = Rng(60606);
+        let mut acc = Accumulators::new();
+        // Both moves in one step: quiet first, a capture first, a king's
+        // recapture, with a castling right lost, more than one step on the way;
+        // the ply between asked for afterwards.
+        let (mut checked, mut met) = (0, [0usize; 6]);
+        for game in 0..8000 {
+            let starts = &crate::threats::tests::STARTS;
+            let mut line = vec![Position::from_fen(starts[game % starts.len()]).unwrap()];
+            let mut moves = vec![Move::NONE];
+            acc.reset(&net, &line[0]);
+            let mut asked = 0;
+            for ply in 1..=60 {
+                let pos = *line.last().unwrap();
+                let legal = pos.legal_moves();
+                if legal.len == 0 {
+                    break;
+                }
+                let mut next = pos;
+                let last = moves[ply - 1];
+                let back: Vec<Move> = legal.as_slice().iter().copied().filter(|m| !last.is_none() && m.is_capture() && m.to() == last.to()).collect();
+                let takes: Vec<Move> = legal.as_slice().iter().copied().filter(|m| m.is_capture()).collect();
+                // (A king takes seldom: rather it, where it can.)
+                let king: Vec<Move> = back.iter().copied().filter(|m| type_of(pos.piece_on(m.from())) == KING).collect();
+                let back = if king.is_empty() { back } else { king };
+                let mv = if !pos.in_check() && rng.next() % 16 == 0 {
+                    acc.push_null(ply);
+                    next.make_null();
+                    Move::NONE
+                } else {
+                    let from = match rng.next() % 4 {
+                        0 | 1 if !back.is_empty() => &back[..],
+                        2 if !takes.is_empty() => &takes[..],
+                        _ => legal.as_slice(),
+                    };
+                    let mv = from[rng.next() as usize % from.len()];
+                    acc.push(ply, &pos, mv);
+                    next.make(mv);
+                    mv
+                };
+                line.push(next);
+                moves.push(mv);
+                if rng.next() % 3 != 0 {
+                    continue;
+                }
+                let check = |acc: &mut Accumulators, pos: &Position, ply: usize| {
+                    assert_eq!(acc.evaluate(&net, pos, ply), evaluate_fresh(&net, pos), "{}", pos.fen());
+                    for persp in [WHITE, BLACK] {
+                        let got = acc.vals(ply, persp).unwrap();
+                        assert!(got[..] == scratch(&net.parts[Network::part_of(pos)], pos, persp)[..], "view {persp} at {}", pos.fen());
+                    }
+                };
+                check(&mut acc, &next, ply);
+                checked += 1;
+                // Nothing on the way was rebuilt, and the ply between is still open.
+                let own = 2 * acc.part;
+                let way = &acc.memory.stack[asked + 1..=ply];
+                let both = !mv.is_none() && ply > asked + 1 && acc.takes_back(&net.parts[acc.part], ply)
+                    && acc.memory.stack[ply - 1].computed[own..own + 2] == [false; 2]
+                    && !way.iter().any(|e| e.hand || e.refresh != [false; 2]);
+                if both {
+                    met[last.is_capture() as usize] += 1;
+                    met[2] += (type_of(pos.piece_on(mv.from())) == KING) as usize;
+                    met[3] += (line[ply - 2].castling_lost(last) | pos.castling_lost(mv) != 0) as usize;
+                    met[4] += (ply - asked > 2) as usize;
+                }
+                asked = ply;
+                // The ply between, and this one once more from there.
+                if both && rng.next() % 3 == 0 {
+                    check(&mut acc, &pos, ply - 1);
+                    if rng.next() % 2 == 0 {
+                        acc.push(ply, &pos, mv);
+                    }
+                    check(&mut acc, &next, ply);
+                    met[5] += 1;
+                }
+            }
+        }
+        eprintln!("{checked} checks; in one step after a quiet move, a capture, by a king, a right lost, further up, between: {met:?}");
+        assert!(checked > 50_000 && met.iter().all(|&n| n > 100), "{checked} {met:?}");
     }
 
     /// The rows of the rooks that may still castle, whichever way a right goes:

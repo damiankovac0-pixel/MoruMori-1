@@ -297,7 +297,8 @@ pub fn update_transform<const A: usize, const S: usize>(
 /// `$body` with `$pa` and `$ps`, the piece rows of `$add` and `$sub`: those
 /// after the first `$threat`. A quiet move has one of each, a capture two to
 /// take away and a null move none; a piece that is lifted has one to take away,
-/// and one to add when it comes down. For those the body is compiled with the
+/// and one to add when it comes down; a capture answered by another has three to
+/// take away. For those the body is compiled with the
 /// lengths known, so that its loops over the piece rows are straight code. In
 /// the tiles above `THREAT_HIDDEN`, most of the accumulator, there are no
 /// other rows.
@@ -312,6 +313,10 @@ macro_rules! by_shape {
             }
             (1, 2) => {
                 let ($pa, $ps) = ($pa.get_unchecked(..1), $ps.get_unchecked(..2));
+                $body
+            }
+            (1, 3) => {
+                let ($pa, $ps) = ($pa.get_unchecked(..1), $ps.get_unchecked(..3));
                 $body
             }
             (1, 0) => {
