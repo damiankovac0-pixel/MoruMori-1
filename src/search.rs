@@ -1515,22 +1515,35 @@ impl Worker {
         self.learn_cont(pt, &at.rows, bonus);
     }
 
+    /// Slot of `key` in correction table `table`, with `stm` to move.
+    #[inline(always)]
+    fn corr_slot(table: usize, stm: usize, key: usize) -> usize {
+        (table * 2 + stm) * CORR_SIZE + (key & ((1 << corr_bits()) - 1))
+    }
+
+    /// Slots of the two tables by moves for the position at `ply`, with `stm`
+    /// to move after a move whose row is `last`.
+    #[inline(always)]
+    fn corr_slots_by_moves(&self, stm: usize, last: usize, ply: usize) -> [usize; 2] {
+        let pair = |n: usize| {
+            let moves = (last * (CONT_NONE + 1) + self.stack[ply + SS - n].cont) as u64;
+            (moves.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - corr_bits())) as usize
+        };
+        [Self::corr_slot(4, stm, pair(2)), Self::corr_slot(5, stm, pair(4))]
+    }
+
     /// Slots of the correction tables for `pos`, the position at `ply`.
     #[inline(always)]
     fn corr_slots(&self, pos: &Position, ply: usize) -> [usize; CORR_TABLES] {
-        let last = self.stack[ply + SS - 1].cont * (CONT_NONE + 1);
-        let pair = |n: usize| {
-            let moves = (last + self.stack[ply + SS - n].cont) as u64;
-            (moves.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - corr_bits())) as usize
-        };
-        let slot = |table: usize, key: usize| (table * 2 + pos.stm) * CORR_SIZE + (key & ((1 << corr_bits()) - 1));
+        let slot = |table: usize, key: u64| Self::corr_slot(table, pos.stm, key as usize);
+        let [two, four] = self.corr_slots_by_moves(pos.stm, self.stack[ply + SS - 1].cont, ply);
         [
-            slot(0, pos.pawn_hash as usize),
-            slot(1, pos.nonpawn_hash[WHITE] as usize),
-            slot(2, pos.nonpawn_hash[BLACK] as usize),
-            slot(3, pos.minor_hash as usize),
-            slot(4, pair(2)),
-            slot(5, pair(4)),
+            slot(0, pos.pawn_hash),
+            slot(1, pos.nonpawn_hash[WHITE]),
+            slot(2, pos.nonpawn_hash[BLACK]),
+            slot(3, pos.minor_hash),
+            two,
+            four,
         ]
     }
 
@@ -1538,6 +1551,27 @@ impl Worker {
     #[inline(always)]
     fn prefetch_corr(&self, pos: &Position, ply: usize) {
         for slot in self.corr_slots(pos, ply) {
+            prefetch(self.hist.corr.as_ptr().wrapping_add(slot));
+        }
+    }
+
+    /// The slots that `mv`, not yet made at `ply`, changes against the moves
+    /// searched before it: those of the mover's pieces, or of the pawns, and of
+    /// the last moves. (The others a quiet move leaves as they are, or it is a
+    /// knight's, a bishop's or a king's.)
+    #[inline(always)]
+    fn corr_slots_after(&self, pos: &Position, mv: Move, ply: usize) -> [usize; 3] {
+        let (us, them) = (pos.stm, pos.stm ^ 1);
+        let pawn = pos.pieces[PAWN] & bit(mv.from()) != 0;
+        let (table, key) = if pawn { (0, pos.pawn_hash) } else { (1 + us, pos.nonpawn_hash[us]) };
+        let [two, four] = self.corr_slots_by_moves(them, cont_row(pos, mv), ply + 1);
+        [Self::corr_slot(table, them, (key ^ pos.key_moved(mv)) as usize), two, four]
+    }
+
+    /// Ask for the entries of `corr_slots_after`.
+    #[inline(always)]
+    fn prefetch_corr_after(&self, pos: &Position, mv: Move, ply: usize) {
+        for slot in self.corr_slots_after(pos, mv, ply) {
             prefetch(self.hist.corr.as_ptr().wrapping_add(slot));
         }
     }
@@ -2730,10 +2764,12 @@ impl Worker {
                 }
             }
 
-            // The hash entry of the next move arrives while this one is searched.
-            // (Not at the first: most nodes end there or need no other.)
+            // The hash entry of the next move and its corrections arrive while this
+            // one is searched. (Not at the first: most nodes end there or need no
+            // other.)
             if seen > 1 && let Some(m) = picker.upcoming() {
                 self.sh.tt.prefetch(pos.table_key_after(m));
+                self.prefetch_corr_after(pos, m, ply);
             }
             let mut next = *pos;
             self.play(pos, &mut next, mv, ply);
@@ -4441,6 +4477,40 @@ mod slow_tests {
                 assert_eq!(taught(table), [false, false]);
             }
         });
+    }
+
+    /// What is asked for before a quiet move is made is what the position after
+    /// it reads, except by the minor pieces.
+    #[test]
+    fn corrections_are_asked_for_where_they_will_be_read() {
+        crate::tests::init();
+        let mut w = Worker::new(0, Shared::new(1, 1));
+        let ply = 7;
+        for n in 1..=4 {
+            w.stack[ply + SS - n].cont = 100 * n;
+        }
+        let mut seen = 0;
+        for &fen in crate::bench::POSITIONS {
+            let pos = Position::from_fen(fen).unwrap();
+            for &mv in pos.legal_moves().as_slice().iter().filter(|m| m.flag() == QUIET || m.flag() == DOUBLE_PUSH) {
+                let asked = w.corr_slots_after(&pos, mv, ply);
+                let mut next = pos;
+                next.make(mv);
+                w.stack[ply + SS].cont = cont_row(&pos, mv);
+                let read = w.corr_slots(&next, ply + 1);
+                assert!(asked.iter().all(|slot| read.contains(slot)), "{} in {fen}", mv.to_uci());
+                // Of the others none is new to a pawn's, a rook's or a queen's move.
+                w.stack[ply + SS].cont = CONT_NONE;
+                let mut passed = pos;
+                passed.make_null();
+                let before = w.corr_slots(&passed, ply + 1);
+                let new = read.iter().filter(|slot| !before.contains(slot)).count();
+                let minor = matches!(type_of(pos.piece_on(mv.from())), KNIGHT | BISHOP | KING);
+                assert_eq!(new, 3 + minor as usize, "{} in {fen}", mv.to_uci());
+                seen += 1;
+            }
+        }
+        assert!(seen > 500, "{seen}");
     }
 
     /// What was learned of the evaluation's error moves it the right way, for

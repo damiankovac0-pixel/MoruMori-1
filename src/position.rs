@@ -811,6 +811,14 @@ impl Position {
         h ^ ZOBRIST.castle[self.castling as usize] ^ ZOBRIST.castle[rights as usize]
     }
 
+    /// What moving the piece of `mv` changes in the keys that count it: all of
+    /// a quiet move's change in `pawn_hash`, `nonpawn_hash` and `minor_hash`.
+    #[inline(always)]
+    pub fn key_moved(&self, mv: Move) -> u64 {
+        let piece = &ZOBRIST.piece[self.board[mv.from()] as usize];
+        piece[mv.from()] ^ piece[mv.to()]
+    }
+
     /// The key after `mv` by making it.
     #[cold]
     fn key_made(&self, mv: Move) -> u64 {
