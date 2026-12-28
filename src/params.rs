@@ -472,6 +472,12 @@ params! {
     smp_late = 0, 0, 10000;
     // An expected cut node without a hash move is searched a ply shallower.
     f_blind_ply = 1, 0, 1;
+    // The second look at a move whose reduced one beat alpha is never deeper than the move's
+    // full depth, by however much the first surprised. (`again_deeper` is then silent.)
+    f_no_deeper = 0, 0, 1;
+    // The hash table hears of a null move's cut as deep as the pass was tested, not part of the
+    // way up to the node's own depth. (`null_told` is then silent.)
+    f_null_tested = 0, 0, 1;
 }
 
 #[cfg(feature = "tune")]

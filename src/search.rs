@@ -2394,7 +2394,8 @@ impl Worker {
                         // Told to the table part of the way up to that one.
                         // (And never lent: a pass vouches for no deeper one.)
                         let tested = (left + 1).max(0);
-                        let tested = self.honest((tested * (128 - null_told()) + depth * null_told()) / 128, owed);
+                        let told = if f_null_tested() != 0 { 0 } else { null_told() };
+                        let tested = self.honest((tested * (128 - told) + depth * told) / 128, owed);
                         if score < MATE_IN_MAX && entry.is_none_or(|e| e.bound == BOUND_NONE || e.depth <= tested) {
                             self.sh.tt.store(
                                 pos.table_key(),
@@ -2848,7 +2849,7 @@ impl Worker {
                 if score > alpha && !self.stopped {
                     // The first look surprised us; decide how deep the second goes.
                     if !root {
-                        new_depth += (score > best_score + again_deeper() + 2 * new_depth) as i32;
+                        new_depth += (f_no_deeper() == 0 && score > best_score + again_deeper() + 2 * new_depth) as i32;
                         // The evaluation after the move had promised as much
                         // as the first look found: no surprise, so a ply less
                         // will do to confirm it.
