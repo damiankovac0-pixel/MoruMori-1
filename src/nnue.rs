@@ -872,6 +872,15 @@ struct Entry {
     n_sub: u8,
     add: [(u8, u8); 2],
     sub: [(u8, u8); 2],
+    /// The squares whose piece a move from here has already moved.
+    #[cfg(threats)]
+    moved: u64,
+    /// What stands in this ply's places of `Memory::lifted`, and how many
+    /// pieces were lifted: they take the places in turn.
+    #[cfg(threats)]
+    places: [threat_acc::Place; threat_acc::PLACES],
+    #[cfg(threats)]
+    lifts: u8,
     #[cfg(threats)]
     th: threat_acc::Ply,
 }
@@ -917,6 +926,9 @@ struct Memory {
     /// Filled when the first network comes (`Accumulators::reset`).
     cache: [Cached; 4 * INPUT_BUCKETS * PARTS],
     stack: [Entry; MAX_PLY + 8],
+    /// Both views of a ply without one of its pieces, for `PLACES` pieces.
+    #[cfg(threats)]
+    lifted: [[[[i16; HIDDEN]; 2]; threat_acc::PLACES]; MAX_PLY + 8],
 }
 
 impl Memory {
@@ -1292,6 +1304,7 @@ impl Accumulators {
         #[cfg(threats)]
         {
             e.passed = false;
+            (e.moved, e.places, e.lifts) = (0, Default::default(), 0);
             e.th.reset(pos);
         }
     }

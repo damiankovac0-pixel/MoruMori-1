@@ -25,6 +25,9 @@
 //!   the network has such rows at all (`Part::castles`). A move takes it away
 //!   with the right (`Position::castling_lost`); no move brings one.
 //!
+//! - Moves of the same piece begin alike: it leaves its square. What is left
+//!   then is kept when a second one comes (`lift`), and the next start there.
+//!
 //! Ideas that Stockfish has too: both views in one pass (`step`), the refresh
 //! by comparing whole boards (`changed`), and a change of bucket without a
 //! rebuild (`rebucket`; Coda as well).
@@ -34,6 +37,7 @@ use super::*;
 use crate::pawn_pairs::{self, Skeletons};
 use crate::threats::{self, Deltas, MAX_ACTIVE, MAX_DELTAS};
 use std::mem::MaybeUninit;
+use std::ops::Range;
 
 /// Rows a ply's pawn-pair changes and a rebuild's active pawn pairs add at most.
 #[cfg(pawn_pairs)]
@@ -66,6 +70,95 @@ pub(super) struct Ply {
     pawns: Skeletons,
     /// Both kings' squares after the move.
     ksq: [u8; 2],
+}
+
+/// How many of its pieces a ply may have lifted at a time.
+pub(super) const PLACES: usize = 2;
+
+/// Whose sums a place of `Memory::lifted` holds: a square and the part of the
+/// network, or nobody's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Place(u16);
+
+impl Default for Place {
+    fn default() -> Place {
+        Place(u16::MAX)
+    }
+}
+
+impl Place {
+    fn of(sq: u8, part: usize) -> Place {
+        Place((part as u16) << 6 | sq as u16)
+    }
+}
+
+/// The rows of one view to add or to take away: threats, then pieces.
+type List<const ROOM: usize> = [MaybeUninit<*const i8>; ROOM];
+
+/// Turn some of a move's threat changes into rows of the views `persps`, to
+/// the front of `adds` and `subs`; returns how many went to each.
+#[inline(always)]
+fn threat_rows<const N: usize, const ROOM: usize>(
+    net: &Part,
+    deltas: &Deltas,
+    some: Range<usize>,
+    persps: [usize; N],
+    views: [View; N],
+    adds: &mut [List<ROOM>; N],
+    subs: &mut [List<ROOM>; N],
+) -> ([usize; N], [usize; N]) {
+    // (`rows` writes eight at a time.)
+    const { assert!(ROOM >= MAX_DELTAS + 8) };
+    let (mut na, mut ns) = ([0usize; N], [0usize; N]);
+    #[cfg(target_feature = "avx2")]
+    for k in 0..N {
+        // Room as `rows` asks for: a move has at most MAX_DELTAS changes.
+        (na[k], ns[k]) = unsafe {
+            threats::rows::<THREAT_HIDDEN>(
+                deltas,
+                some.clone(),
+                persps[k],
+                views[k].flip,
+                net.threat_weights.as_ptr().cast(),
+                adds[k].as_mut_ptr().cast(),
+                subs[k].as_mut_ptr().cast(),
+            )
+        };
+    }
+    #[cfg(not(target_feature = "avx2"))]
+    for &d in &deltas.as_slice()[some] {
+        let plus = d.add() as usize;
+        for k in 0..N {
+            // Without branches: whether a change is an addition is random.
+            let (f, keep) = threats::row(persps[k], views[k].flip, d);
+            let r = threat_row(net, f);
+            sparse::prefetch_narrow(r);
+            // Both lists hold every change of the move (`MAX_DELTAS`).
+            unsafe {
+                adds.get_unchecked_mut(k).get_unchecked_mut(na[k]).write(r);
+                subs.get_unchecked_mut(k).get_unchecked_mut(ns[k]).write(r);
+            }
+            na[k] += plus & keep as usize;
+            ns[k] += (plus ^ 1) & keep as usize;
+        }
+    }
+    (na, ns)
+}
+
+/// Take the piece that `e` moves off its square: `sums` of both views after
+/// `before` without it.
+#[inline(never)]
+fn lift(net: &Part, part: usize, sums: &mut [[i16; HIDDEN]; 2], before: &Entry, e: &Entry, views: [View; 2]) {
+    let mut adds = [[const { MaybeUninit::uninit() }; MAX_DELTAS + 8]; 2];
+    let mut subs = [[const { MaybeUninit::uninit() }; MAX_DELTAS + 8]; 2];
+    let (na, ns) = threat_rows(net, &e.th.deltas, 0..e.th.deltas.away, [WHITE, BLACK], views, &mut adds, &mut subs);
+    let (piece, sq) = e.sub[0];
+    for persp in [WHITE, BLACK] {
+        let (na, ns) = (na[persp], ns[persp]);
+        subs[persp][ns].write(row(net, feature(persp, views[persp], piece as usize, sq as usize)).as_ptr());
+        let (add, sub) = unsafe { (adds[persp][..na].assume_init_ref(), subs[persp][..ns + 1].assume_init_ref()) };
+        sparse::apply_rows(&mut sums[persp], &before.vals[2 * part + persp], add, sub, (na, ns));
+    }
 }
 
 impl Ply {
@@ -511,6 +604,7 @@ impl Accumulators {
     pub(super) fn push_threats(&mut self, ply: usize, prev: &Position, mv: Move) {
         let e = &mut self.memory.stack[ply];
         e.passed = false;
+        (e.moved, e.places, e.lifts) = (0, Default::default(), 0);
         e.th.waiting = true;
         e.th.mv = mv;
         e.th.prev.write(*prev);
@@ -545,10 +639,11 @@ impl Accumulators {
     #[inline(always)]
     fn step<const N: usize>(&mut self, net: &Part, ply: usize, persps: [usize; N], mut fuse: Option<(&mut sparse::Input, usize)>) {
         let Accumulators { memory, part, .. } = self;
-        let Memory { stack, cache } = &mut **memory;
+        let Memory { stack, cache, lifted } = &mut **memory;
         let cache = &mut cache[*part * 4 * INPUT_BUCKETS..];
         let (before, after) = stack.split_at_mut(ply);
-        let (before, e) = (&before[last_move(before, ply - 1)], &mut after[0]);
+        let from = last_move(before, ply - 1);
+        let (before, e) = (&mut before[from], &mut after[0]);
         let views = persps.map(|p| view(&net.maps, p, e.th.ksq[p] as usize));
         if sparse::AHEAD > 0 {
             for k in 0..N {
@@ -564,44 +659,49 @@ impl Accumulators {
                 }
             }
         }
-        e.th.find_changes();
+        // The sums to start from, if they are not those of the ply before: that
+        // ply without the piece that moves. A piece that moves for the first
+        // time leaves only a mark. (Not a king, whose step may change the view.)
+        let mut start = None;
+        if N == 2 && matches!(e.th.mv.flag(), QUIET | DOUBLE_PUSH | CAPTURE) && type_of(e.sub[0].0 as usize) != KING {
+            let sq = e.sub[0].1;
+            let place = Place::of(sq, *part);
+            if let Some(i) = before.places.iter().position(|&p| p == place) {
+                if e.th.waiting {
+                    // Only the rest of the changes. They go on waiting: another
+                    // part of the network, or one view alone, needs them all.
+                    // SAFETY: as in `find_changes`.
+                    let prev = unsafe { e.th.prev.assume_init_ref() };
+                    threats::record_arrival(prev, e.th.mv, &mut e.th.deltas);
+                    #[cfg(pawn_pairs)]
+                    {
+                        e.th.pawns = Skeletons::of(prev, e.th.mv);
+                    }
+                }
+                start = Some(i);
+            } else if before.moved >> sq & 1 != 0 {
+                e.th.find_changes();
+                let i = before.lifts as usize % PLACES;
+                before.lifts = before.lifts.wrapping_add(1);
+                lift(net, *part, &mut lifted[from][i], before, e, [views[0], views[N - 1]]);
+                before.places[i] = place;
+                start = Some(i);
+            } else {
+                before.moved |= bit(sq as usize);
+            }
+        }
+        if start.is_none() {
+            e.th.find_changes();
+        }
+        let before = &*before;
         // Lists of rows to add and to take away, and their lengths, which
         // stay in registers.
         const { assert!(N <= 2) };
         let mut adds = [[const { MaybeUninit::<*const i8>::uninit() }; MAX_DELTAS + PAIR_CHANGES + PIECES + 1]; N];
         let mut subs = [[const { MaybeUninit::<*const i8>::uninit() }; MAX_DELTAS + PAIR_CHANGES + PIECES + 1]; N];
-        let (mut na, mut ns) = ([0usize; N], [0usize; N]);
-        #[cfg(target_feature = "avx2")]
-        for k in 0..N {
-            // Room as `rows` asks for: a move has at most MAX_DELTAS changes.
-            (na[k], ns[k]) = unsafe {
-                threats::rows::<THREAT_HIDDEN>(
-                    &e.th.deltas,
-                    persps[k],
-                    views[k].flip,
-                    net.threat_weights.as_ptr().cast(),
-                    adds[k].as_mut_ptr().cast(),
-                    subs[k].as_mut_ptr().cast(),
-                )
-            };
-        }
-        #[cfg(not(target_feature = "avx2"))]
-        for &d in e.th.deltas.as_slice() {
-            let plus = d.add() as usize;
-            for k in 0..N {
-                // Without branches: whether a change is an addition is random.
-                let (f, keep) = threats::row(persps[k], views[k].flip, d);
-                let r = threat_row(net, f);
-                sparse::prefetch_narrow(r);
-                // Both lists hold every change of the move (`MAX_DELTAS`).
-                unsafe {
-                    adds.get_unchecked_mut(k).get_unchecked_mut(na[k]).write(r);
-                    subs.get_unchecked_mut(k).get_unchecked_mut(ns[k]).write(r);
-                }
-                na[k] += plus & keep as usize;
-                ns[k] += (plus ^ 1) & keep as usize;
-            }
-        }
+        let some = if start.is_some() { e.th.deltas.away } else { 0 }..e.th.deltas.n;
+        #[cfg_attr(not(pawn_pairs), allow(unused_mut))]
+        let (mut na, mut ns) = threat_rows(net, &e.th.deltas, some, persps, views, &mut adds, &mut subs);
         // Pawn-pair rows join the threat rows: same width, same kernels.
         #[cfg(pawn_pairs)]
         e.th.pawns.changes(|c| {
@@ -651,13 +751,17 @@ impl Accumulators {
             count!(THREAT_ROWS, na + ns);
             // The threat rows lead both lists; piece rows (if any) follow.
             let threat = (na, ns);
-            let src = &before.vals[own];
+            // (Of a piece already lifted the first row has gone.)
+            let (src, gone) = match start {
+                Some(i) => (&lifted[from][i][persp], 1),
+                None => (&before.vals[own], 0),
+            };
             let w = |(piece, sq): (u8, u8)| row(net, feature(persp, v, piece as usize, sq as usize)).as_ptr();
             for i in 0..e.n_add as usize {
                 add[na].write(w(e.add[i]));
                 na += 1;
             }
-            for i in 0..e.n_sub as usize {
+            for i in gone..e.n_sub as usize {
                 sub[ns].write(w(e.sub[i]));
                 ns += 1;
             }
@@ -936,6 +1040,78 @@ mod tests {
         assert!(PARTS == 1 || INPUT_BUCKETS == 1 || apart > 300, "{apart}");
         assert!((PARTS == 1 || hands > 200) && (!QUEENS_ASK || back > 50), "{hands} {back}");
         assert!(cfg!(not(pawn_pairs)) || pairs > 50_000, "{pairs}");
+    }
+
+    /// Sisters in any order, those of one piece often together, as a search
+    /// asks for them: each from the ply before, from it without its piece, or
+    /// from further up, with every kind of move between them.
+    #[test]
+    fn sisters_are_exact() {
+        crate::attacks::init();
+        let net = random_network(0x1F7ED);
+        let mut rng = Rng(90210);
+        let mut acc = Accumulators::new();
+        // Started from a lifted piece: quiet moves, captures; lifted for one
+        // part of the network and moved to another; pieces lifted.
+        let (mut checked, mut met) = (0, [0usize; 4]);
+        for game in 0..260 {
+            let starts = &crate::threats::tests::STARTS;
+            let mut pos = Position::from_fen(starts[game % starts.len()]).unwrap();
+            acc.reset(&net, &pos);
+            for ply in 0..70 {
+                let legal = pos.legal_moves();
+                if legal.len == 0 {
+                    break;
+                }
+                // (Without it the sisters start from further up.)
+                if rng.next() % 4 != 0 {
+                    assert_eq!(acc.evaluate(&net, &pos, ply), evaluate_fresh(&net, &pos), "{}", pos.fen());
+                }
+                let mut from = legal.get(rng.next() as usize % legal.len).from();
+                let mut last = (pos, Move::NONE);
+                for _ in 0..12 {
+                    if rng.next() % 3 == 0 {
+                        from = legal.get(rng.next() as usize % legal.len).from();
+                    }
+                    let its: Vec<Move> = legal.as_slice().iter().copied().filter(|m| m.from() == from).collect();
+                    let mv = its[rng.next() as usize % its.len()];
+                    let mut next = pos;
+                    acc.push(ply + 1, &pos, mv);
+                    next.make(mv);
+                    last = (next, mv);
+                    if rng.next() % 5 == 0 {
+                        continue;
+                    }
+                    let part = Network::part_of(&next);
+                    let kept = |acc: &Accumulators| {
+                        let e = &acc.memory.stack[last_move(&acc.memory.stack, ply)];
+                        (e.places.contains(&Place::of(from as u8, part)), e.lifts, e.computed[2 * part])
+                    };
+                    let (there, lifts, computed) = kept(&acc);
+                    if there && computed && matches!(mv.flag(), QUIET | DOUBLE_PUSH | CAPTURE) {
+                        met[mv.is_capture() as usize] += 1;
+                        met[2] += (part != Network::part_of(&pos)) as usize;
+                    }
+                    assert_eq!(acc.evaluate(&net, &next, ply + 1), evaluate_fresh(&net, &next), "{} in {}", mv.to_uci(), pos.fen());
+                    for persp in [WHITE, BLACK] {
+                        let got = acc.vals(ply + 1, persp).unwrap();
+                        assert!(got[..] == scratch(&net.parts[part], &next, persp)[..], "view {persp}, {} in {}", mv.to_uci(), pos.fen());
+                    }
+                    met[3] += (kept(&acc).1 != lifts) as usize;
+                    checked += 1;
+                }
+                if !pos.in_check() && rng.next() % 12 == 0 {
+                    acc.push_null(ply + 1);
+                    pos.make_null();
+                } else if last.1.is_none() {
+                    break;
+                } else {
+                    pos = last.0;
+                }
+            }
+        }
+        eprintln!("{checked} checks; quiet moves and captures of a lifted piece, across a border, lifted: {met:?}");
+        assert!(checked > 50_000 && met[0] > 10_000 && met[1] > 1_000 && met[3] > 5_000, "{checked} {met:?}");
     }
 
     /// The rows of the rooks that may still castle, whichever way a right goes:

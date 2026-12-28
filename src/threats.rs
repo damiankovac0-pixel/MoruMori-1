@@ -26,6 +26,8 @@ use crate::answers::Heavy;
 use crate::attacks::*;
 use crate::position::Position;
 use crate::types::*;
+#[cfg(target_feature = "avx2")]
+use std::ops::Range;
 
 /// Number of threat features per view.
 pub const FEATURES: usize = PAIR_BASE[10][10] as usize;
@@ -439,7 +441,7 @@ mod places {
         t
     };
 
-    /// The rows of `deltas` for one side, as addresses in the weights that
+    /// The rows of a `part` of `deltas` for one side, as addresses in the weights that
     /// start at `weights` with `WIDTH` bytes a row: appeared to `add`, gone
     /// to `sub`, the number of each returned. Eight at a time, the places of
     /// `row` in one register.
@@ -450,6 +452,7 @@ mod places {
     #[inline(always)]
     pub unsafe fn rows<const WIDTH: usize>(
         deltas: &Deltas,
+        part: Range<usize>,
         persp: usize,
         flip: usize,
         weights: *const i8,
@@ -466,10 +469,10 @@ mod places {
             let flip = _mm256_set1_epi32((flip * 0x0101) as i32);
             let square = _mm256_set1_epi32(63);
             let (mut na, mut ns) = (0, 0);
-            let mut k = 0;
-            while k < deltas.n {
+            let mut k = part.start;
+            while k < part.end {
                 let d = _mm256_loadu_si256(deltas.list.as_ptr().add(k).cast());
-                let live = _bzhi_u32(0xFF, (deltas.n - k) as u32) as u8;
+                let live = _bzhi_u32(0xFF, (part.end - k) as u32) as u8;
                 // The lookups read only the lowest bits of their indices.
                 let attacker = _mm256_srli_epi32::<20>(d);
                 let start = table(&t.start, attacker);
@@ -545,6 +548,7 @@ mod places {
     #[inline(always)]
     pub unsafe fn rows<const WIDTH: usize>(
         deltas: &Deltas,
+        part: Range<usize>,
         persp: usize,
         flip: usize,
         weights: *const i8,
@@ -563,10 +567,10 @@ mod places {
             // Shuffles write zeros where the top bit of a byte is set.
             let above = _mm256_set1_epi32(0x8080_8000u32 as i32);
             let (mut na, mut ns) = (0, 0);
-            let mut k = 0;
-            while k < deltas.n {
+            let mut k = part.start;
+            while k < part.end {
                 let d = _mm256_loadu_si256(deltas.list.as_ptr().add(k).cast());
-                let left = deltas.n - k;
+                let left = part.end - k;
                 let live = if left >= 8 { 0xFF } else { (1u32 << left) - 1 };
                 let attacker = _mm256_or_si256(_mm256_srli_epi32::<20>(d), above);
                 let target = _mm256_and_si256(_mm256_srli_epi32::<16>(d), _mm256_set1_epi32(15));
@@ -714,17 +718,22 @@ pub fn every(mut f: impl FnMut(Delta)) {
 #[derive(Clone, Copy)]
 pub struct Deltas {
     pub n: usize,
-    /// With room for what `extend` writes past the last change.
-    pub list: [Delta; MAX_DELTAS + GROUP],
+    /// The first of them say what taking the moved piece off its square
+    /// changes, which any other move of it does as well; the others start here.
+    pub away: usize,
+    /// With room for what `extend` writes past the last change, and for eight
+    /// read together from any of them on (`rows`).
+    pub list: [Delta; MAX_DELTAS + ROOM],
 }
 
 /// Changes are written this many at a time, however few there are.
 const GROUP: usize = if cfg!(avx512) { 16 } else { 2 };
+const ROOM: usize = if GROUP > 8 { GROUP } else { 8 };
 
 impl Deltas {
     #[cfg(test)]
     pub const fn new() -> Deltas {
-        Deltas { n: 0, list: [Delta(0); MAX_DELTAS + GROUP] }
+        Deltas { n: 0, away: 0, list: [Delta(0); MAX_DELTAS + ROOM] }
     }
 
     #[cfg_attr(target_feature = "avx2", allow(dead_code))]
@@ -739,7 +748,7 @@ impl Deltas {
 /// pattern a processor could learn: writing two whatever their number costs
 /// less than a mispredicted loop, and less than writing four.
 #[inline(always)]
-fn extend(list: &mut [Delta; MAX_DELTAS + GROUP], n: usize, mut set: u64, f: impl Fn(usize) -> u32) -> usize {
+fn extend(list: &mut [Delta; MAX_DELTAS + ROOM], n: usize, mut set: u64, f: impl Fn(usize) -> u32) -> usize {
     let end = n + set.count_ones() as usize;
     debug_assert!(end <= MAX_DELTAS);
     let mut at = n;
@@ -772,7 +781,7 @@ impl Board<'_> {
     /// The threats of and on `piece` standing on `sq`, given the slider
     /// reach `r` (rook) and `b` (bishop) from `sq`.
     #[inline(always)]
-    fn around(self, list: &mut [Delta; MAX_DELTAS + GROUP], n: usize, piece: usize, sq: usize, r: u64, b: u64, add: bool) -> usize {
+    fn around(self, list: &mut [Delta; MAX_DELTAS + ROOM], n: usize, piece: usize, sq: usize, r: u64, b: u64, add: bool) -> usize {
         let Board { prev, occ } = self;
         let p = &prev.pieces;
         let pt = type_of(piece);
@@ -798,7 +807,7 @@ impl Board<'_> {
     /// has seven calls, and this much code in each crowds the instruction
     /// cache.
     #[inline(never)]
-    fn step(self, list: &mut [Delta; MAX_DELTAS + GROUP], mut n: usize, piece: usize, sq: usize, add: bool) -> usize {
+    fn step(self, list: &mut [Delta; MAX_DELTAS + ROOM], mut n: usize, piece: usize, sq: usize, add: bool) -> usize {
         let Board { prev, occ } = self;
         let (r, b) = (rook_attacks(sq, occ), bishop_attacks(sq, occ));
         if type_of(piece) != KING {
@@ -831,7 +840,7 @@ impl Board<'_> {
     /// Replace `old` on `sq` by `new` (a capture): no line through `sq`
     /// opens or closes.
     #[inline(always)]
-    fn replace(self, list: &mut [Delta; MAX_DELTAS + GROUP], n: usize, old: usize, new: usize, sq: usize) -> usize {
+    fn replace(self, list: &mut [Delta; MAX_DELTAS + ROOM], n: usize, old: usize, new: usize, sq: usize) -> usize {
         let (r, b) = (rook_attacks(sq, self.occ), bishop_attacks(sq, self.occ));
         let n = self.around(list, n, old, sq, r, b, false);
         if type_of(new) == KING {
@@ -852,6 +861,29 @@ pub fn record(prev: &Position, mv: Move, out: &mut Deltas) {
     record_by_sets(prev, mv, out)
 }
 
+/// `record` without the first `Deltas::away` changes, of a move that is no
+/// castling, no promotion and not en passant. `Deltas::away` is 0 then.
+#[inline]
+pub fn record_arrival(prev: &Position, mv: Move, out: &mut Deltas) {
+    debug_assert!(matches!(mv.flag(), QUIET | DOUBLE_PUSH | CAPTURE));
+    out.away = 0;
+    #[cfg(avx512)]
+    unsafe {
+        rays::record_arrival(prev, mv, out)
+    }
+    #[cfg(not(avx512))]
+    {
+        let (from, to) = (mv.from(), mv.to());
+        let piece = prev.board[from] as usize;
+        let b = Board { prev, occ: prev.occ() ^ bit(from) };
+        out.n = if mv.is_capture() {
+            b.replace(&mut out.list, 0, prev.board[to] as usize, piece, to)
+        } else {
+            b.step(&mut out.list, 0, piece, to, true)
+        };
+    }
+}
+
 /// `record` with sets of squares.
 #[cfg_attr(avx512, allow(dead_code))]
 #[inline]
@@ -860,9 +892,10 @@ fn record_by_sets(prev: &Position, mv: Move, out: &mut Deltas) {
     let (from, to) = (mv.from(), mv.to());
     let piece = prev.board[from] as usize;
     let placed = if mv.is_promo() { us * 6 + mv.promo_type() } else { piece };
-    let Deltas { n: len, list } = out;
+    let Deltas { n: len, away, list } = out;
     let mut b = Board { prev, occ: prev.occ() };
     let mut n = b.step(list, 0, piece, from, false);
+    *away = n;
     b.occ ^= bit(from);
     if mv.is_castle() {
         let (rook_from, rook_to) = prev.castling_rook(mv);
@@ -1127,21 +1160,37 @@ mod rays {
         unsafe {
             let board = _mm512_loadu_si512(prev.board.as_ptr().cast());
             let list = out.list.as_mut_ptr();
-            let (from, to) = (mv.from(), mv.to());
+            let from = mv.from();
             let piece = prev.board[from] as usize;
             if mv.is_castle() || mv.is_en_passant() {
                 return rare(prev, mv, out);
             }
             let placed = if mv.is_promo() { prev.stm * 6 + mv.promo_type() } else { piece };
-            let occ = prev.occ();
-            let n = View::new(board, occ, from).step(list, 0, piece, false);
-            let there = View::new(board, occ ^ bit(from), to);
-            out.n = if mv.is_capture() {
-                let n = there.around(list, n, prev.board[to] as usize, false);
+            let n = View::new(board, prev.occ(), from).step(list, 0, piece, false);
+            out.away = n;
+            out.n = arrive(prev, mv, board, placed, list, n);
+        }
+    }
+
+    /// `placed` comes to where `mv` ends, its square empty already.
+    #[inline(always)]
+    unsafe fn arrive(prev: &Position, mv: Move, board: __m512i, placed: usize, list: *mut Delta, n: usize) -> usize {
+        unsafe {
+            let there = View::new(board, prev.occ() ^ bit(mv.from()), mv.to());
+            if mv.is_capture() {
+                let n = there.around(list, n, prev.board[mv.to()] as usize, false);
                 there.around(list, n, placed, true)
             } else {
                 there.step(list, n, placed, true)
-            };
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub unsafe fn record_arrival(prev: &Position, mv: Move, out: &mut Deltas) {
+        unsafe {
+            let board = _mm512_loadu_si512(prev.board.as_ptr().cast());
+            out.n = arrive(prev, mv, board, prev.board[mv.from()] as usize, out.list.as_mut_ptr(), 0);
         }
     }
 
@@ -1319,6 +1368,23 @@ pub(crate) mod tests {
                         }
                     }
                     assert_eq!(set, raw(after), "after {} in {}", mv.to_uci(), before.fen());
+                    // The first of them take the piece off, whatever the move.
+                    let mut lifted = *before;
+                    let (piece, from) = (before.piece_on(mv.from()), mv.from());
+                    lifted.pieces[type_of(piece)] ^= bit(from);
+                    lifted.colors[piece / 6] ^= bit(from);
+                    lifted.board[from] = NO_PIECE;
+                    let mut without = raw(before);
+                    for x in &d.list[..d.away] {
+                        assert!(if x.add() { without.insert(x.key()) } else { without.remove(&x.key()) });
+                    }
+                    assert_eq!(without, raw(&lifted), "{} lifted in {}", mv.to_uci(), before.fen());
+                    if matches!(mv.flag(), QUIET | DOUBLE_PUSH | CAPTURE) {
+                        let mut arrival = Deltas::new();
+                        record_arrival(before, mv, &mut arrival);
+                        let list = |d: &Deltas, from: usize| d.list[from..d.n].iter().map(|d| d.0).collect::<Vec<_>>();
+                        assert_eq!(list(&arrival, 0), list(d, d.away), "{} in {}", mv.to_uci(), before.fen());
+                    }
                     moves += 1;
                     total += d.n;
                     most = most.max(d.n);
@@ -1345,10 +1411,12 @@ pub(crate) mod tests {
                         let (persp, flip) = (view & 1, (view & 1) * 56 ^ (view >> 1) * 7);
                         let mut lists = [[std::ptr::null::<i8>(); MAX_DELTAS + 8]; 2];
                         let [add, sub] = &mut lists;
+                        // All of them, or those of one half of the move.
+                        let part = [0..d.n, 0..d.away, d.away..d.n][seen % 3].clone();
                         // SAFETY: room as asked for; the addresses are only compared.
-                        let n = unsafe { rows::<WIDTH>(d, persp, flip, std::ptr::null(), add.as_mut_ptr(), sub.as_mut_ptr()) };
+                        let n = unsafe { rows::<WIDTH>(d, part.clone(), persp, flip, std::ptr::null(), add.as_mut_ptr(), sub.as_mut_ptr()) };
                         let mut want = [Vec::new(), Vec::new()];
-                        for &d in &d.list[..d.n] {
+                        for &d in &d.list[part] {
                             if let (r, true) = row(persp, flip, d) {
                                 want[!d.add() as usize].push(r * WIDTH);
                             }
