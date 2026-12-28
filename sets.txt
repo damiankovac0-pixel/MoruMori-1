@@ -1,20 +1,21 @@
-# NAME STEPS BENCH   Each is a build of its own; its network is made on the runner from the one in the source (shape.py: PAIRS:K).
+# NAME STEPS BENCH SHA256   Each is a build of its own; its network is made on the runner from the one in the source (shape.py:
+# PAIRS:K) and has to be the file with this sha256.
 # "off" is today's network, 1,024 numbers wide with threat rows of 192, and plays twice (the control).
 # A letter is a narrow shape, the letter with w the SAME network made wide again: same answers, same tree, today's shape.
 # So "pair a aw" is the price of the shape alone; a letter against "off" is the price together with that of another tree.
-off today 1276886
+off today 1276886 9eb061586246ebbeb9f87bd5fa86757c90544e0207442e55a5183e2837d8f03f
 # 896 wide, threat rows 128
-a -64:128 1143464
-aw -64:128,64:192 1143464
+a -64:128 1128122 9da9921d08e2195d887961eee24800936970268fce91985c5f0bf468a1fd9dce
+aw -64:128,64:192 1128122 1ea4aa8711b1397893517016a6ba694632f7f90b4774d2dabc8134785df4fc5e
 # 896 wide, threat rows as today
-b -64:192 1021785
-bw -64:192,64:192 1021785
+b -64:192 1015982 be62b9a81e466dfc26ce75eaba587341d58bfe3f9b5f86d006793309165476d8
+bw -64:192,64:192 1015982 3e2281587ed02bbff5b8a5c6f0b5b9f3f86955c7ceb029485d3ba75542a5bf72
 # as wide as today, threat rows 128
-c 0:128 1335102
-cw 0:128,0:192 1335102
+c 0:128 1335102 4962b602ec75c8c5068f377d64b4c9d2d5063c5f351ebd882a456012da213543
+cw 0:128,0:192 1335102 8ac78b94c0df9af535918bf38e5202bc6b0cccf475b84df9438a7b7606cb119f
 # 768 wide, threat rows as today
-d -128:192 1043864
-dw -128:192,128:192 1043864
+d -128:192 1043864 247c2ec72213f9415eadb3761e10f2712de7a8262e5b85f450151d7904326120
+dw -128:192,128:192 1043864 c9cc17b2f55541095f4cf452c47e74e95d0016a203cf8ac987115ee550c04fda
 pair a aw
 pair b bw
 pair c cw

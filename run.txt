@@ -1,1 +1,2 @@
 1715674d57fc788c751274bf06c7a5c50a1cccba 10 25 20000
+Second try (only the line above is read). In the first, run 52196914809, every machine stopped at the bench of 896/128 and no price was seen: two groups of products weigh the same at the border of that cut, and numpy's plain sort orders equals by the processor, so the runners cut another group than the machine the benches came from.

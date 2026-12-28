@@ -30,7 +30,9 @@ def change(data, pairs, wide):
             weight = sum(np.abs(x[:16 * hidden].reshape(16, hidden).astype(float)).sum(0) for x in heads)
             weight = (weight[:h] + weight[h:]).reshape(-1, 4).sum(1)
             weight[:k // 4] = 1e18  # the pairs that see threats stay
-            quads = np.sort(np.argsort(weight)[-pairs // 4:])
+            order = np.argsort(weight, kind="stable")  # groups can weigh the same at the border, and other sorts order equals by the processor
+            quads = np.sort(order[-pairs // 4:])
+            print("left out, groups of four products:", *np.sort(order[:-pairs // 4]))
             keep, copies = (quads[:, None] * 4 + np.arange(4)).ravel(), np.zeros(0, int)
         order = np.concatenate([keep, copies, keep + h, copies + h])
         h2 = len(order) // 2
