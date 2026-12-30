@@ -20,13 +20,14 @@ fn bucket(left: i32) -> usize {
     ((left + PLY / 2) / PLY).clamp(0, DEEP as i32 - 1) as usize
 }
 fn name(why: u8) -> String {
-    if why == LATE { return "Late".into() } else if why == SHORT { return "NodeShort".into() }
+    if why == LATE { return "Late".into() } else if why == FIRST { return "FirstShort".into() } else if why == SHORT { return "NodeShort".into() }
     // SAFETY: only values of the enum are ever stored.
     format!("{:?}", unsafe { std::mem::transmute::<u8, Why>(why) })
 }
-/// Two reasons that no exit gives: a look too short, a node made shorter.
+/// Three reasons that no exit gives: a later or the first move looked at too short, a node made shorter.
 const LATE: u8 = 200;
 const SHORT: u8 = 201;
+const FIRST: u8 = 202;
 
 fn of_quiescence(why: u8) -> bool {
     (Why::QsHash as u8..=Why::Qs1 as u8).contains(&why)
@@ -66,23 +67,44 @@ struct Said {
     ply: u8,
     full: i32,
     given: i32,
+    /// What it was held against.
+    bar: i32,
 }
+/// A node that tried its moves, or was given up (`why`) before.
 #[derive(Clone, Copy, Default)]
-struct Told {
-    key: u64,
-    search: u32,
-    /// The last exit before the moves, and whether it came after the last end.
-    exit: Option<u8>,
-    exit_last: bool,
-    exit_left: i32,
-    ended: bool,
-    rest: bool,
+struct End {
+    why: Option<u8>,
+    on: bool,
+    when: u32,
     best: Move,
     score: i32,
     beta: i32,
     asked: i32,
     left: i32,
-    ply: u8,
+}
+impl End {
+    /// The deepest visit counts, and the last of equals.
+    fn take(&mut self, new: End) {
+        if !self.on || new.left >= self.left {
+            *self = new;
+        }
+    }
+    fn shortened(&self) -> bool {
+        self.on && self.asked - self.left >= PLY / 2
+    }
+}
+/// What was found of a node: worth at least, worth at most (an exact score is both), each from its moves and
+/// from an exit before them.
+#[derive(Clone, Copy, Default)]
+struct Told {
+    key: u64,
+    search: u32,
+    rest: bool,
+    rest_left: i32,
+    high: End,
+    low: End,
+    out_high: End,
+    out_low: End,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -101,6 +123,7 @@ struct State {
     /// The search is stopped at so many nodes: what comes then is no answer.
     limit: u64,
     search: u32,
+    clock: u32,
     said: Vec<Said>,
     told: Vec<Told>,
     vetoes: Vec<u64>,
@@ -138,6 +161,7 @@ impl State {
             counting: false,
             limit: u64::MAX,
             search: 0,
+            clock: 0,
             said: vec![Said::default(); size],
             told: vec![Told::default(); size / 2],
             vetoes: Vec::new(),
@@ -216,19 +240,20 @@ impl State {
 pub struct At<'a> {
     pos: &'a Position,
     ply: usize,
+    alpha: i32,
     beta: i32,
     asked: i32,
     testing: bool,
 }
 
-pub fn enter(pos: &Position, ply: usize, _alpha: i32, beta: i32, left: i32, testing: bool, nodes: u64) -> At<'_> {
+pub fn enter(pos: &Position, ply: usize, alpha: i32, beta: i32, left: i32, testing: bool, nodes: u64) -> At<'_> {
     if let Some(s) = state() {
         s.since[ply.min(259)] = nodes;
         if s.counting {
             s.entered[testing as usize][bucket(left)] += 1;
         }
     }
-    At { pos, ply, beta, asked: left, testing }
+    At { pos, ply, alpha, beta, asked: left, testing }
 }
 
 impl At<'_> {
@@ -248,19 +273,20 @@ impl At<'_> {
         if self.testing {
             return true;
         }
-        let ply = self.ply.min(255) as u8;
+        s.clock += 1;
         if !mv.is_none() {
             let x = s.said(self.pos.hash, mv);
-            (x.why, x.looked, x.full, x.given, x.ply) = (w, false, left - PLY, 0, ply);
-        } else if why == Why::Rest {
-            s.told(self.pos.hash).rest = true;
-        } else {
-            let asked = self.asked;
-            let x = s.told(self.pos.hash);
-            (x.exit, x.exit_last, x.exit_left, x.ply) = (Some(w), true, left, ply);
-            if !x.ended {
-                (x.asked, x.left) = (asked, left);
+            if x.why == 0 && !x.looked && x.ply == 0 || left - PLY >= x.full {
+                (x.why, x.looked, x.full, x.given, x.bar, x.ply) = (w, false, left - PLY, 0, bar, self.ply.min(255) as u8);
             }
+        } else if why == Why::Rest {
+            let x = s.told(self.pos.hash);
+            (x.rest, x.rest_left) = (true, left.max(x.rest_left));
+        } else {
+            let low = matches!(why, Why::HashLow | Why::Razor | Why::Low1) || why == Why::QsHash && bar < self.beta;
+            let end = End { why: Some(w), on: true, when: s.clock, best: Move::NONE, score: bar, beta: self.beta, asked: self.asked, left };
+            let x = s.told(self.pos.hash);
+            if low { x.out_low.take(end) } else { x.out_high.take(end) }
         }
         true
     }
@@ -270,7 +296,7 @@ impl At<'_> {
         if given >= full {
             return given;
         }
-        if !self.testing && !s.vetoes.is_empty() && s.vetoed(mix(self.pos.hash, code(mv, if mv.is_none() { SHORT } else { LATE }))) {
+        if !self.testing && !s.vetoes.is_empty() && s.vetoed(mix(self.pos.hash, code(mv, SHORT))) {
             return full;
         }
         if s.counting && mv.is_none() {
@@ -308,9 +334,13 @@ impl At<'_> {
         if self.testing {
             return;
         }
+        s.clock += 1;
         let x = s.said(self.pos.hash, mv);
-        (x.why, x.looked, x.again, x.passed, x.full, x.given) = (LATE, true, look == Look::Again, passed, full, given);
-        (x.number, x.ply) = (number.min(255) as u8, self.ply.min(255) as u8);
+        if x.why == 0 && !x.looked && x.ply == 0 || full >= x.full {
+            (x.why, x.looked, x.again, x.passed, x.full, x.given, x.bar) =
+                (if number <= 1 { FIRST } else { LATE }, true, look == Look::Again, passed, full, given, alpha);
+            (x.number, x.ply) = (number.min(255) as u8, self.ply.min(255) as u8);
+        }
     }
     pub fn note(&self, why: Why, left: i32, nodes: u64) {
         let Some(s) = state() else { return };
@@ -326,9 +356,15 @@ impl At<'_> {
         if self.testing {
             return;
         }
-        let (beta, asked, ply) = (self.beta, self.asked, self.ply.min(255) as u8);
+        s.clock += 1;
+        let end = End { why: None, on: true, when: s.clock, best, score, beta: self.beta, asked: self.asked, left };
         let x = s.told(self.pos.hash);
-        (x.ended, x.exit_last, x.best, x.score, x.beta, x.asked, x.left, x.ply) = (true, false, best, score, beta, asked, left, ply);
+        if score > self.alpha {
+            x.high.take(end);
+        }
+        if score < self.beta {
+            x.low.take(end);
+        }
     }
 }
 
@@ -454,7 +490,7 @@ fn replay(w: &mut Worker, judge: &mut Judge, case: &Case, vetoes: &[u64], walk: 
             let r = think(w, &case.root, case.nodes, true);
             let mut out = format!("{}\t{}\n", r.best.0, r.score);
             if walk {
-                out += &follow(judge, case, r.best, r.score, r.depth);
+                out += &follow(judge, case, r.best, r.score);
             }
             std::fs::File::from_raw_fd(fds[1]).write_all(out.as_bytes()).unwrap();
             _exit(0);
@@ -488,15 +524,15 @@ fn elsewhere(why: u8, mv: bool, left: i32) -> Vec<u64> {
         if mv {
             let x = s.said[i & (s.said.len() - 1)];
             let short = x.looked && x.given < x.full && !x.passed;
-            if x.search == s.search && (x.why == why && (why != LATE || short)) && (x.full + PLY - left).abs() <= PLY {
+            if x.search == s.search && (x.why == why && (!matches!(why, LATE | FIRST) || short)) && (x.full + PLY - left).abs() <= PLY {
                 return vec![x.key];
             }
         } else {
             let x = s.told[i & (s.told.len() - 1)];
             let same = match why {
-                SHORT => x.ended && x.left < x.asked && (x.asked - left).abs() <= PLY,
-                w if w == Why::Rest as u8 => x.rest && (x.left - left).abs() <= PLY,
-                w => x.exit == Some(w) && (x.exit_left - left).abs() <= PLY,
+                SHORT => [x.high, x.low].iter().any(|e| e.shortened() && (e.asked - left).abs() <= PLY),
+                w if w == Why::Rest as u8 => x.rest && (x.rest_left - left).abs() <= PLY,
+                w => [x.out_high, x.out_low].iter().any(|e| e.on && e.why == Some(w) && (e.left - left).abs() <= PLY),
             };
             if x.search == s.search && same {
                 return vec![mix(x.key, code(Move::NONE, why))];
@@ -508,7 +544,7 @@ fn elsewhere(why: u8, mv: bool, left: i32) -> Vec<u64> {
 
 /// Down the line that speaks for the wrong move: at our nodes the judge's move, at the opponent's the one
 /// the short search believed in. Everything that stood in the way is written down.
-fn follow(judge: &mut Judge, case: &Case, best: Move, score: i32, depth: i32) -> String {
+fn follow(judge: &mut Judge, case: &Case, best: Move, score: i32) -> String {
     let mut out = String::new();
     if best == case.right {
         return "right".into();
@@ -518,17 +554,18 @@ fn follow(judge: &mut Judge, case: &Case, best: Move, score: i32, depth: i32) ->
     let under = case.worth > score;
     let over = worth.is_none_or(|v| v < score);
     let mut ends = Vec::new();
+    let score = all().find_said(case.root.hash, case.right).filter(|x| x.looked && !x.passed).map_or(score, |x| x.bar);
     for (on, path, a) in [(under, vec![], score), (over, vec![best], 3 - score)] {
         if on {
             let kind = if path.is_empty() { "under" } else { "over" };
-            let end = down(judge, case, path, a, depth, kind, &mut out);
+            let end = down(judge, case, path, a, kind, &mut out);
             ends.push(format!("{kind}:{end}"));
         }
     }
     out + &format!("E\t{}", ends.join(" "))
 }
 
-fn down(judge: &mut Judge, case: &Case, mut path: Vec<Move>, a: i32, depth: i32, kind: &str, out: &mut String) -> &'static str {
+fn down(judge: &mut Judge, case: &Case, mut path: Vec<Move>, a: i32, kind: &str, out: &mut String) -> String {
     let mut forced = path.is_empty().then_some(case.right);
     let mut trail = String::new();
     let mut fault = |why: u8, mvs: &[(u64, Move, u8)], left: i32, extra: String, pos: &Position, path: &[Move], trail: &str| {
@@ -551,7 +588,7 @@ fn down(judge: &mut Judge, case: &Case, mut path: Vec<Move>, a: i32, depth: i32,
         if pos.legal_moves().len == 0 || pos.halfmove >= 90 {
             break "over";
         }
-        let node = all().find_told(pos.hash);
+        let node = all().find_told(pos.hash).unwrap_or_default();
         let mv = match forced.take() {
             Some(m) => m,
             None => {
@@ -561,81 +598,88 @@ fn down(judge: &mut Judge, case: &Case, mut path: Vec<Move>, a: i32, depth: i32,
                     judged += &format!("J\t{key}\t{}\t{v}\n", m.0);
                 }
                 if m.is_none() || v <= a {
+                    trail += &format!(" {}?{v}", m.to_uci());
                     break "unsure";
                 }
                 m
             }
         };
-        let left = node.map_or(if path.is_empty() { depth * PLY } else { 0 }, |n| n.left);
-        let was_short = |n: Told| n.ended && n.asked - n.left >= PLY / 2;
-        if let Some(n) = node.filter(|&n| was_short(n)) {
-            fault(SHORT, &[(pos.hash, Move::NONE, SHORT)], n.asked, format!("{}", n.asked - n.left), &pos, &path, &trail);
+        let here = node.low;
+        if here.shortened() {
+            fault(SHORT, &[(pos.hash, Move::NONE, SHORT)], here.asked, format!("{}", here.asked - here.left), &pos, &path, &trail);
         }
-        trail += &format!(" {}[{:.1}", mv.to_uci(), left as f32 / PLY as f32);
+        trail += &format!(" {}[{:.1}", mv.to_uci(), here.left as f32 / PLY as f32);
         match all().find_said(pos.hash, mv) {
             Some(x) if !x.looked => {
                 trail += &format!(" {}]", name(x.why));
                 fault(x.why, &[(pos.hash, mv, x.why)], x.full + PLY, String::new(), &pos, &path, &trail);
-                if of_quiescence(x.why) {
-                    break "leaf";
-                }
-                break "left out";
+                break if of_quiescence(x.why) { "leaf" } else { "left out" };
             }
             Some(x) => {
-                trail += &format!(" n{} {:.1}of{:.1}{}]", x.number, x.given as f32 / PLY as f32, x.full as f32 / PLY as f32, if x.again { " again" } else { "" });
+                trail += &format!(
+                    " n{} {:.1}of{:.1}{}{}]",
+                    x.number, x.given as f32 / PLY as f32, x.full as f32 / PLY as f32,
+                    if x.again { " again" } else { "" }, if x.passed { " passed" } else { "" }
+                );
+                if x.passed && x.bar >= a {
+                    break "passed";
+                }
                 if x.given < x.full {
-                    fault(LATE, &[(pos.hash, mv, LATE)], x.full + PLY, format!("n{} -{}{}", x.number, x.full - x.given, if x.again { " again" } else { "" }), &pos, &path, &trail);
+                    fault(x.why, &[(pos.hash, mv, x.why)], x.full + PLY, format!("n{} -{}{}", x.number, x.full - x.given, if x.again { " again" } else { "" }), &pos, &path, &trail);
                 }
             }
             None => {
                 trail += "]";
-                let Some(n) = node else { break "not seen" };
-                if n.exit_last && let Some(w) = n.exit {
-                    // Given up as worth no more than `a`; else it was worth enough, and the fault lies higher.
-                    if [Why::HashLow, Why::Razor, Why::Low1, Why::QsHash].iter().any(|&x| x as u8 == w) && !(n.ended && hashes(w)) {
-                        fault(w, &[(pos.hash, Move::NONE, w)], n.exit_left, String::new(), &pos, &path, &trail);
-                        break "node low";
-                    }
-                    if !n.ended {
-                        break "was high";
-                    }
+                let out = node.out_low;
+                if out.on && !here.on {
+                    fault(out.why.unwrap(), &[(pos.hash, Move::NONE, out.why.unwrap())], out.left, String::new(), &pos, &path, &trail);
+                    break "node low";
                 }
-                if n.left <= 0 {
+                if !here.on {
+                    break if node.high.on || node.out_high.on { "was high" } else { "not seen" };
+                }
+                if here.left <= 0 {
                     break "leaf";
                 }
-                if n.rest {
+                if node.rest {
                     let w = Why::Rest as u8;
-                    fault(w, &[(pos.hash, Move::NONE, w), (pos.hash, mv, w)], n.left, String::new(), &pos, &path, &trail);
+                    fault(w, &[(pos.hash, Move::NONE, w), (pos.hash, mv, w)], here.left, String::new(), &pos, &path, &trail);
                     break "list ended";
                 }
-                break if n.score >= n.beta { "was high" } else { "not tried" };
+                break "not tried";
             }
         }
         path.push(mv);
         // ----- Theirs: what made the short search believe that it is worth less -----
         pos.make(mv);
-        let Some(n) = all().find_told(pos.hash) else { break if pos.legal_moves().len == 0 { "over" } else { "rule" } };
-        if was_short(n) {
+        if pos.legal_moves().len == 0 {
+            break "over";
+        }
+        let Some(n) = all().find_told(pos.hash) else { break "rule" };
+        // The later of the two words; the table's own word is that of the moves, if they were tried.
+        let out = n.out_high;
+        if out.on && (!n.high.on || out.when > n.high.when && !hashes(out.why.unwrap()) && out.left >= n.high.left) {
+            let w = out.why.unwrap();
+            trail += &format!(" ({} {:.1})", name(w), out.left as f32 / PLY as f32);
+            if w == Why::QsPat as u8 {
+                break "pat";
+            }
+            fault(w, &[(pos.hash, Move::NONE, w)], out.left, String::new(), &pos, &path, &trail);
+            break "node high";
+        }
+        let n = n.high;
+        if n.shortened() {
             fault(SHORT, &[(pos.hash, Move::NONE, SHORT)], n.asked, format!("{}", n.asked - n.left), &pos, &path, &trail);
         }
-        if n.exit_last && let Some(w) = n.exit {
-            if !(hashes(w) && n.ended && !n.best.is_none()) {
-                trail += &format!(" ({} {:.1})", name(w), n.exit_left as f32 / PLY as f32);
-                if w == Why::QsPat as u8 {
-                    break "pat";
-                }
-                fault(w, &[(pos.hash, Move::NONE, w)], n.exit_left, String::new(), &pos, &path, &trail);
-                break "node high";
-            }
+        if !n.on || n.best.is_none() || !pos.is_pseudo_legal(n.best) || !pos.is_legal(n.best) {
+            trail += &format!(" ({} {} against {} at {:.1})", n.best.to_uci(), n.score, n.beta, n.left as f32 / PLY as f32);
+            break if n.on && n.left <= 0 { "pat" } else { "no reply" };
         }
-        if n.best.is_none() || n.score < n.beta || !pos.is_pseudo_legal(n.best) || !pos.is_legal(n.best) {
-            break if n.left <= 0 { "leaf" } else { "mixed" };
-        }
-        trail += &format!(" ({}{})", n.best.to_uci(), if n.exit_last { " H" } else { "" });
+        trail += &format!(" ({} {:.1})", n.best.to_uci(), n.left as f32 / PLY as f32);
         path.push(n.best);
     };
     *out += &judged;
-    end
+    format!("{end} <a {a}{trail}>")
 }
 
 // ----- The program -----
@@ -789,8 +833,8 @@ fn shape(searched: u64) {
             }
         }
         for why in 0..=WHYS {
-            let why_name = if why == WHYS { "Late".into() } else { name(why as u8) };
             for l in &s.lots[why][deep].1 {
+                let why_name = if why == WHYS { "Late".into() } else { name(why as u8) };
                 println!("L\t{why_name}\t{deep}\t{}\t{l}", s.lots[why][deep].0);
             }
         }
