@@ -400,10 +400,10 @@ impl At<'_> {
     pub fn near(&self, mv: Move, why: Why, left: i32, bar: i32, spare: i32, width: i32) {
         let Some(s) = state() else { return };
         s.margin.asked = None;
-        if s.margin.mode == Mode::Off || self.testing || !(-width..width).contains(&spare) || bar.abs() > 1000 {
+        if s.margin.mode == Mode::Off || self.testing || !s.margin.within(spare, width) || bar.abs() > 1000 {
             return;
         }
-        let Some(event) = s.margin.pick(why as u8, left, spare >= 0, s.limit) else { return };
+        let Some(event) = s.margin.pick(why as u8, left, spare.div_euclid(width), s.limit) else { return };
         let event = Open { text: event + &self.told(why as u8, left, spare, bar, mv), ply: self.ply, mv, start: s.margin.now, high: None, pair: None };
         if spare >= 0 {
             // It fires: `gives_up` comes next, and sends a copy the other way.
@@ -418,10 +418,10 @@ impl At<'_> {
     pub fn decide(&self, mv: Move, why: Why, left: i32, bar: i32, spare: i32, width: i32) -> bool {
         let fires = spare >= 0;
         let Some(s) = state() else { return fires };
-        if s.margin.mode == Mode::Off || self.testing || !(-width..width).contains(&spare) || bar.abs() > 1000 {
+        if s.margin.mode == Mode::Off || self.testing || !s.margin.within(spare, width) || bar.abs() > 1000 {
             return fires;
         }
-        let Some(event) = s.margin.pick(why as u8, left, fires, s.limit) else { return fires };
+        let Some(event) = s.margin.pick(why as u8, left, spare.div_euclid(width), s.limit) else { return fires };
         let mut event = Open { text: event + &self.told(why as u8, left, spare, bar, mv), ply: self.ply, mv, start: s.margin.now, high: None, pair: None };
         match copy(s, &event) {
             None => return !fires,
@@ -455,7 +455,7 @@ impl At<'_> {
             return given;
         }
         let short = given;
-        let Some(event) = s.margin.pick(LATE, left, !deeper, s.limit) else { return given };
+        let Some(event) = s.margin.pick(LATE, left, -(deeper as i32), s.limit) else { return given };
         let mut event = Open { text: event + &self.told(LATE, left, if deeper { 0 } else { -1 }, self.alpha, mv), ply: self.ply, mv, start: s.margin.now, high: None, pair: None };
         match copy(s, &event) {
             None => return if deeper { short + PLY } else { short - PLY },
@@ -493,8 +493,10 @@ struct Margin {
     mode: Mode,
     now: u64,
     quota: u64,
-    /// How often each kind came by in the first pass: reason, plies left, fired or not.
-    seen: HashMap<(u8, usize, bool), u64>,
+    /// How often each kind came by in the first pass: reason, plies left, how many windows from the bound.
+    seen: HashMap<(u8, usize, i32), u64>,
+    /// How many windows of the rule's own width on either side of its bound are asked.
+    wide: i32,
     asked: Option<(usize, u16, u8)>,
     next: Option<Open>,
     open: Vec<Open>,
@@ -502,9 +504,12 @@ struct Margin {
     dice: u64,
 }
 impl Margin {
+    fn within(&self, spare: i32, width: i32) -> bool {
+        (-self.wide..self.wide).contains(&spare.div_euclid(width))
+    }
     /// Is this one drawn? Then the head of its line.
-    fn pick(&mut self, why: u8, left: i32, fires: bool, limit: u64) -> Option<String> {
-        let key = (why, bucket(left), fires);
+    fn pick(&mut self, why: u8, left: i32, step: i32, limit: u64) -> Option<String> {
+        let key = (why, bucket(left), step);
         // Near the end of the search neither way would come to its end.
         if self.mode == Mode::Copy || self.now > limit / 2 {
             return None;
@@ -948,7 +953,7 @@ fn down(judge: &mut Judge, case: &Case, mut path: Vec<Move>, a: i32, kind: &str,
 /// Every rule's nearest decisions, both ways (`near`, `decide`), and looks a ply deeper or less: lines M with the weight,
 /// the reason, plies left, how narrowly, the bar, move, position; then claim (1: above the bar) and nodes of the way
 /// that gives up or looks less, and of the other. QUOTA: so many for each reason, depth and side.
-/// With the feature `tune` TRACE_SET="name=value,.." sets constants first.
+/// With the feature `tune` TRACE_SET="name=value,.." sets constants first; TRACE_WIDE=n asks n windows on either side of a bound, not one.
 pub fn margin(a: &[String]) {
     let a = a.to_vec();
     std::thread::Builder::new().stack_size(256 << 20).spawn(move || both_ways(&a)).unwrap().join().unwrap();
@@ -969,6 +974,7 @@ fn both_ways(a: &[String]) {
     let mut crew = search::workers(&Shared::new(number(5) as usize, 1));
     let text = std::fs::read_to_string(&a[0]).unwrap();
     let last = *phases.iter().max().unwrap();
+    all().margin.wide = std::env::var("TRACE_WIDE").map_or(1, |x| x.parse().unwrap());
     (all().margin.quota, all().margin.dice) = (number(6), 0x9E37_79B9 + number(1));
     for mode in [Mode::Count, Mode::Draw] {
         let mut searched = 0;
@@ -985,8 +991,8 @@ fn both_ways(a: &[String]) {
             println!("N\t{searched}");
         }
     }
-    for ((why, deep, fires), n) in &all().margin.seen {
-        println!("C\t{}\t{deep}\t{}\t{n}", name(*why), *fires as u8);
+    for ((why, deep, step), n) in &all().margin.seen {
+        println!("C\t{}\t{deep}\t{step}\t{n}", name(*why));
     }
 }
 
