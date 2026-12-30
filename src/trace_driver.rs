@@ -514,8 +514,10 @@ impl Margin {
             return None;
         }
         let of = self.seen.get(&key).copied().unwrap_or(1).max(1);
+        // The measure is wanted four times as well as what is measured by it.
+        let quota = if why == LATE { self.quota * 4 } else { self.quota };
         self.dice = self.dice.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-        ((self.dice >> 33) % of < self.quota).then(|| format!("{:.2}\t", of as f64 / self.quota.min(of) as f64))
+        ((self.dice >> 33) % of < quota).then(|| format!("{:.2}\t", of as f64 / quota.min(of) as f64))
     }
     /// The node at `ply` begins anew: what was open there or below will not be answered.
     fn drop_from(&mut self, ply: usize) {
