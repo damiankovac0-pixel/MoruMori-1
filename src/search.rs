@@ -2750,6 +2750,11 @@ impl Worker {
                     {
                         continue;
                     }
+                    if trace::ON {
+                        let least = -see_noisy() * depth - hist * see_hist() / 1024;
+                        let spare = if pos.see_ge(mv, least) { -1 - 40 * pos.see_ge(mv, least + 40) as i32 } else { 40 * !pos.see_ge(mv, least - 40) as i32 };
+                        trace.near(mv, Why::BadCapture, depth * PLY, alpha, spare, 40);
+                    }
                     if !pos.see_ge(mv, -see_noisy() * depth - hist * see_hist() / 1024) && trace.gives_up(mv, Why::BadCapture, depth * PLY, alpha) {
                         continue;
                     }
