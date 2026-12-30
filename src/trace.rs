@@ -85,16 +85,13 @@ mod quiet {
         pub fn note(&self, _: Why, _: i32, _: u64) {}
         #[inline(always)]
         pub fn ended(&self, _: Move, _: i32, _: i32) {}
-        /// How narrowly a rule fires: `spare` (its own unit) at or above 0, it does. Asked where everything else that
-        /// the rule wants is given, and answered by the driver with the price of those within `width`.
-        #[inline(always)]
-        pub fn near(&self, _: Move, _: Why, _: i32, _: i32, _: i32, _: i32) {}
         /// The depth of a search that tries to prove the node, null move or ProbCut, in plies.
         #[inline(always)]
         pub fn beside(&self, _: Why, _: i32, _: i32, given: i32) -> i32 {
             given
         }
-        /// The same where to fire is only a trial, that may fail: whether to fire.
+        /// Whether a rule fires: `spare`, how narrowly in its own unit, is not below 0. Asked where everything else that
+        /// the rule wants is given. The driver takes both ways where the bound is within `width`, and prices them.
         #[inline(always)]
         pub fn decide(&self, _: Move, _: Why, _: i32, _: i32, spare: i32, _: i32) -> bool {
             spare >= 0

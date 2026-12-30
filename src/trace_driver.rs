@@ -258,8 +258,11 @@ pub fn enter(pos: &Position, ply: usize, alpha: i32, beta: i32, left: i32, testi
     if let Some(s) = state() {
         s.since[testing as usize][ply.min(259)] = nodes;
         s.margin.now = nodes;
-        if s.margin.mode != Mode::Off && !testing {
-            s.margin.drop_from(ply);
+        if s.margin.mode != Mode::Off {
+            if !testing {
+                s.margin.drop_from(ply);
+            }
+            s.margin.stand(Stand { pos: *pos, beta, left, testing }, ply);
         }
         if s.counting {
             s.entered[testing as usize][bucket(left)] += 1;
@@ -277,12 +280,6 @@ impl At<'_> {
             return false;
         }
         if s.margin.mode != Mode::Off && !self.testing && why != Why::Rest {
-            if s.margin.asked == Some((self.ply, mv.0, w)) {
-                s.margin.asked = None;
-                if self.other_way(s) {
-                    return false;
-                }
-            }
             s.margin.left_out(self, mv, why, bar);
         }
         if s.counting {
@@ -375,6 +372,10 @@ impl At<'_> {
         let since = &mut s.since[self.testing as usize][self.ply.min(259)];
         let spent = nodes - std::mem::replace(since, nodes);
         s.margin.now = nodes;
+        if s.margin.mode != Mode::Off && !self.testing {
+            // After a test of the hash move the node itself stands here again.
+            s.margin.stand(Stand { pos: *self.pos, beta: self.beta, left: self.asked, testing: false }, self.ply);
+        }
         if s.counting {
             s.exits[why as usize][bucket(left)] += 1;
             s.noted[why as usize][bucket(left)] += spent;
@@ -401,90 +402,74 @@ impl At<'_> {
 
     // ----- The price at the margin -----
 
-    pub fn near(&self, mv: Move, why: Why, left: i32, bar: i32, spare: i32, width: i32) {
-        let Some(s) = state() else { return };
-        s.margin.asked = None;
-        if s.margin.mode == Mode::Off || self.testing || !s.margin.within(spare, width) || bar.abs() > 1000 {
-            return;
-        }
-        let Some(event) = s.margin.pick(why as u8, left, spare.div_euclid(width), s.limit) else { return };
-        let event = Open { text: event + &self.told(why as u8, left, spare, bar, mv), ply: self.ply, mv, start: s.margin.now, high: None, pair: None };
-        if spare >= 0 {
-            // It fires: `gives_up` comes next, and sends a copy the other way.
-            s.margin.asked = Some((self.ply, mv.0, why as u8));
-            s.margin.next = Some(event);
-        } else {
-            // It does not: what the search now finds is held against giving up, which costs nothing.
-            s.margin.open.push(event);
-        }
-    }
-    /// A trial: both ways are searched, the other one in a copy of the process.
+    /// Whether a rule fires. Where that is close both ways are searched, the other one in a copy of the process.
     pub fn decide(&self, mv: Move, why: Why, left: i32, bar: i32, spare: i32, width: i32) -> bool {
         let fires = spare >= 0;
         let Some(s) = state() else { return fires };
-        if s.margin.mode == Mode::Off || self.testing || !s.margin.within(spare, width) || bar.abs() > 1000 {
+        if s.margin.mode == Mode::Off || self.testing || !s.margin.within(spare, width) {
             return fires;
         }
-        let Some(event) = s.margin.pick(why as u8, left, spare.div_euclid(width), s.limit) else { return fires };
-        let mut event = Open { text: event + &self.told(why as u8, left, spare, bar, mv), ply: self.ply, mv, start: s.margin.now, high: None, pair: None };
-        match copy(s, &event) {
-            None => return !fires,
-            Some(answer) => event.pair = Some(answer),
-        }
-        s.margin.open.push(event);
-        fires
+        let Some(event) = self.event(s, why as u8, left, spare.div_euclid(width), spare, bar, mv) else { return fires };
+        fires != both(s, event)
     }
     /// The search that tries to prove a node (null move, ProbCut), by lot a ply deeper or less deep in a copy.
     pub fn beside(&self, why: Why, left: i32, bar: i32, given: i32) -> i32 {
         let Some(s) = state() else { return given };
-        if s.margin.mode == Mode::Off || self.testing || bar.abs() > 1000 {
+        if s.margin.mode == Mode::Off || self.testing {
             return given;
         }
-        let why = if why == Why::Null { NULL_PLY } else { PROB_PLY };
         let deeper = s.roll() & 1 == 0 || given < 1;
-        let Some(event) = s.margin.pick(why, left, -(deeper as i32), s.limit) else { return given };
-        let mut event = Open { text: event + &self.told(why, left, if deeper { 0 } else { -1 }, bar, Move::NONE), ply: self.ply, mv: Move::NONE, start: s.margin.now, high: None, pair: None };
-        match copy(s, &event) {
-            None => return if deeper { given + 1 } else { given - 1 },
-            Some(answer) => event.pair = Some(answer),
-        }
-        s.margin.open.push(event);
-        given
-    }
-    fn told(&self, why: u8, left: i32, spare: i32, bar: i32, mv: Move) -> String {
-        let mv = if mv.is_none() { "-".into() } else { mv.to_uci() };
-        format!("{}\t{left}\t{spare}\t{bar}\t{mv}\t{}", name(why), self.pos.fen())
-    }
-    /// The rule fires; a copy of the process goes on as if it had not. True in the copy.
-    fn other_way(&self, s: &mut State) -> bool {
-        let Some(event) = s.margin.next.take() else { return false };
-        match copy(s, &event) {
-            None => true,
-            Some(answer) => {
-                if answer != "-" {
-                    s.margin.say(&event.text, gave_up(&event), &answer);
-                }
-                false
-            }
-        }
+        let step = -(!deeper as i32);
+        let Some(event) = self.event(s, if why == Why::Null { NULL_PLY } else { PROB_PLY }, left, step, step, bar, Move::NONE) else { return given };
+        if !both(s, event) { given } else if deeper { given + 1 } else { given - 1 }
     }
     /// A look by lot a ply deeper or less deep in a copy: what a ply is worth here, the measure for all the rest.
     fn a_ply_beside(&self, s: &mut State, mv: Move, given: i32) -> i32 {
         let deeper = s.roll() & 1 == 0 || given < 2 * PLY;
-        let left = if deeper { given + PLY } else { given };
-        if self.alpha.abs() > 1000 {
-            return given;
-        }
-        let short = given;
-        let Some(event) = s.margin.pick(LATE, left, -(deeper as i32), s.limit) else { return given };
-        let mut event = Open { text: event + &self.told(LATE, left, if deeper { 0 } else { -1 }, self.alpha, mv), ply: self.ply, mv, start: s.margin.now, high: None, pair: None };
-        match copy(s, &event) {
-            None => return if deeper { short + PLY } else { short - PLY },
-            Some(answer) => event.pair = Some(answer),
-        }
-        s.margin.open.push(event);
-        given
+        let step = -(!deeper as i32);
+        let Some(event) = self.event(s, LATE, if deeper { given + PLY } else { given }, step, step, self.alpha, mv) else { return given };
+        if !both(s, event) { given } else if deeper { given + PLY } else { given - PLY }
     }
+    /// A decision drawn by lot, and where its end is awaited: here (`up` 0), or `up` plies above, at the move that leads
+    /// here. There a wrong "above beta" stays, but a wrong "below" is mostly searched again, and both are paid for.
+    #[allow(clippy::too_many_arguments)]
+    fn event(&self, s: &mut State, why: u8, left: i32, step: i32, spare: i32, bar: i32, mv: Move) -> Option<Open> {
+        let up = s.margin.up;
+        let (ply, bar) = if up == 0 { (self.ply, bar) } else {
+            let ply = self.ply.checked_sub(up)?;
+            if s.margin.line[ply..self.ply].iter().any(|x| x.testing) {
+                return None;
+            }
+            (ply, -if up == 1 { self.beta } else { s.margin.line[ply + 1].beta })
+        };
+        if bar.abs() > 1000 {
+            return None;
+        }
+        let head = s.margin.pick(why, left, step, s.limit)?;
+        let (pos, left, bar, mv) = if up == 0 { (*self.pos, left + PLY * (why == LATE) as i32, bar, mv) } else {
+            let at = &s.margin.line[ply];
+            let here = if up == 1 { self.pos.hash } else { s.margin.line[ply + 1].pos.hash };
+            let leads = |m: &Move| { let mut next = at.pos; next.make(*m); next.hash == here };
+            match at.pos.legal_moves().as_slice().iter().copied().find(leads) {
+                Some(m) => (at.pos, at.left, bar, m),
+                // By a pass: then the end of that whole node.
+                None => (at.pos, at.left, at.beta, Move::NONE),
+            }
+        };
+        let said = if mv.is_none() { "-".into() } else { mv.to_uci() };
+        let text = format!("{head}{}\t{left}\t{spare}\t{bar}\t{said}\t{}", name(why), pos.fen());
+        Some(Open { text, ply, mv, start: s.margin.now, high: None, pair: None })
+    }
+}
+
+/// True in the copy, which goes the other way; the process itself waits for what the copy found and goes on.
+fn both(s: &mut State, mut event: Open) -> bool {
+    match copy(s, &event) {
+        None => return true,
+        Some(answer) => event.pair = Some(answer),
+    }
+    s.margin.open.push(event);
+    false
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -509,6 +494,13 @@ struct Open {
     /// What the copy found.
     pair: Option<String>,
 }
+/// A node of the present line.
+struct Stand {
+    pos: Position,
+    beta: i32,
+    left: i32,
+    testing: bool,
+}
 #[derive(Default)]
 struct Margin {
     mode: Mode,
@@ -518,13 +510,17 @@ struct Margin {
     seen: HashMap<(u8, usize, i32), u64>,
     /// How many windows of the rule's own width on either side of its bound are asked.
     wide: i32,
-    asked: Option<(usize, u16, u8)>,
-    next: Option<Open>,
+    /// How many plies above a decision its end is awaited, and the nodes of the line there.
+    up: usize,
+    line: Vec<Stand>,
     open: Vec<Open>,
     answer: i32,
     dice: u64,
 }
 impl Margin {
+    fn stand(&mut self, x: Stand, ply: usize) {
+        if ply < self.line.len() { self.line[ply] = x } else { self.line.push(x) }
+    }
     fn within(&self, spare: i32, width: i32) -> bool {
         (-self.wide..self.wide).contains(&spare.div_euclid(width))
     }
@@ -572,7 +568,7 @@ impl Margin {
         // Fields: fired or short (claim, nodes), then not fired or deep.
         let fires = !o.text.split('\t').nth(3).unwrap().starts_with('-');
         match &o.pair {
-            None => self.say(&o.text, gave_up(&o), &own),
+            None => {}
             Some(p) if p == "-" => {}
             Some(p) if fires => self.say(&o.text, &own, p),
             Some(p) => self.say(&o.text, p, &own),
@@ -619,10 +615,6 @@ impl Margin {
             self.close(o, high, nodes);
         }
     }
-}
-/// What giving up claims, for no nodes: a move is not above the bar, a node is.
-fn gave_up(o: &Open) -> &'static str {
-    if o.mv.is_none() { "1 0" } else { "0 0" }
 }
 /// A copy of the process takes the other way: None in the copy, in the process itself what the copy found
 /// ("-": it came to no end).
@@ -971,10 +963,11 @@ fn down(judge: &mut Judge, case: &Case, mut path: Vec<Move>, a: i32, kind: &str,
 // ----- The program -----
 
 /// margin STRETCHES FROM TO PHASES NODES HASH QUOTA
-/// Every rule's nearest decisions, both ways (`near`, `decide`), and looks a ply deeper or less: lines M with the weight,
+/// Every rule's nearest decisions, both ways (`decide`, `beside`), and looks a ply deeper or less: lines M with the weight,
 /// the reason, plies left, how narrowly, the bar, move, position; then claim (1: above the bar) and nodes of the way
 /// that gives up or looks less, and of the other. QUOTA: so many for each reason, depth and side.
-/// With the feature `tune` TRACE_SET="name=value,.." sets constants first; TRACE_WIDE=n asks n windows on either side of a bound, not one.
+/// With the feature `tune` TRACE_SET="name=value,.." sets constants first; TRACE_WIDE=n asks n windows on either side of a bound, not one;
+/// TRACE_UP=n awaits the end n plies above, at the move that leads there (1; 0: at the node itself).
 pub fn margin(a: &[String]) {
     let a = a.to_vec();
     std::thread::Builder::new().stack_size(256 << 20).spawn(move || both_ways(&a)).unwrap().join().unwrap();
@@ -995,6 +988,7 @@ fn both_ways(a: &[String]) {
     let mut crew = search::workers(&Shared::new(number(5) as usize, 1));
     let text = std::fs::read_to_string(&a[0]).unwrap();
     let last = *phases.iter().max().unwrap();
+    all().margin.up = std::env::var("TRACE_UP").map_or(1, |x| x.parse().unwrap());
     all().margin.wide = std::env::var("TRACE_WIDE").map_or(1, |x| x.parse().unwrap());
     (all().margin.quota, all().margin.dice) = (number(6), 0x9E37_79B9 + number(1));
     for mode in [Mode::Count, Mode::Draw] {
