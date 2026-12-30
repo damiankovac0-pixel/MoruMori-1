@@ -1,0 +1,63 @@
+# Counts how much of a search each constant decides (scripts/steps.py) and gives the step
+# of each for a tune. No games. Eight runners look at long searches, four at short ones,
+# to see what a shorter search would get wrong.
+#
+# Runs by hand, or when a branch run/steps-* is pushed: the engine is the one of that branch.
+name: Steps
+run-name: "steps ${{ github.ref_name }}: ${{ github.sha }}"
+on:
+  workflow_dispatch:
+  push:
+    branches: ["run/steps-*"]
+permissions:
+  contents: read
+jobs:
+  count:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          cargo build --release --locked --features steps
+          target/release/MoruMori-1 bench 2>&1 | tail -1
+      - name: Count
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          if (( PART < 8 )); then
+            what=(--part "$PART/8" --positions 160 --nodes 1000000 -o "long-$PART.gz")
+          else
+            what=(--part "$(( PART - 8 ))/4" --positions 80 --nodes 100000 -o "short-$PART.gz")
+          fi
+          time python3 scripts/steps.py count target/release/MoruMori-1 --jobs "$(nproc)" "${what[@]}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: part-${{ matrix.part }}
+          path: "*.gz"
+  read:
+    needs: count
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: parts
+          merge-multiple: true
+      - run: |
+          python3 scripts/steps.py read parts/long-*.gz --out steps.txt
+          python3 scripts/steps.py read parts/short-*.gz --out steps-short.txt > /dev/null
+          { echo '```'; cat steps.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: steps
+          path: steps*.txt

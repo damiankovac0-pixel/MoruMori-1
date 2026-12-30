@@ -1842,6 +1842,8 @@ impl Worker {
     fn qsearch(&mut self, pos: &Position, mut alpha: i32, beta: i32, ply: usize) -> i32 {
         self.pv_len[ply] = 0;
         self.nodes += 1;
+        #[cfg(feature = "steps")]
+        crate::steps::node(self.nodes, pos.hash, 0, alpha, beta, ply);
         if self.nodes % CHECK_NODES == 0 || self.nodes >= self.node_limit {
             self.check_stop();
         }
@@ -2152,6 +2154,8 @@ impl Worker {
     ) -> i32 {
         self.pv_len[ply] = 0;
         self.nodes += 1;
+        #[cfg(feature = "steps")]
+        crate::steps::node(self.nodes, pos.hash, depth, alpha, beta, ply);
         if self.nodes % CHECK_NODES == 0 || self.nodes >= self.node_limit {
             self.check_stop();
         }
