@@ -106,6 +106,16 @@ fn curve(depth: i32) -> i32 {
     curve_rise() * depth / (PLY + depth / curve_bend())
 }
 
+/// So much less than nothing a move may have left and still get a look, the least one there
+/// is. The dearer the node, the less that look costs beside it. (Counted: with one floor for
+/// all depths what the queue left out would have mended 5,400 answers for a million nodes
+/// at one and two plies, which is what a ply buys there, but 1,500 at six to nine, three
+/// times that.)
+#[inline(always)]
+fn place_floor_at(depth: i32) -> i32 {
+    place_floor() + depth / 16 * place_floor_rise() / 64
+}
+
 /// A score beyond beta is less sure than its size suggests, the less the shallower
 /// the search it comes from: it is pulled towards beta.
 #[inline(always)]
@@ -2313,7 +2323,7 @@ impl Worker {
                 if quiet {
                     // Whoever has nothing left, and all behind it, get no look; and so
                     // with those that cannot reach alpha.
-                    if hope < -place_floor() || !open && reach(reach_quiet()) <= alpha {
+                    if hope < -place_floor_at(depth) || !open && reach(reach_quiet()) <= alpha {
                         picker.skip_quiets = true;
                         continue;
                     }
