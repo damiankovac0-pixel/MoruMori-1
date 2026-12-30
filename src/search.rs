@@ -4496,6 +4496,37 @@ mod slow_tests {
         });
     }
 
+    /// Where the last iterations all found the draw, none may run on to the hard stop
+    /// of the clock, but only to a multiple of its target; anywhere else that stop is
+    /// as it was. By the node clock, one node a millisecond.
+    #[test]
+    fn a_dead_draw_takes_no_long_iteration() {
+        deep(|| {
+            for (fen, dead) in [
+                // A held corner: every reply is a draw.
+                ("7k/8/8/7P/6K1/3B4/8/8 w - - 0 1", true),
+                // Draws that have to be searched.
+                ("8/5k2/8/7P/6K1/3B4/8/8 w - - 0 1", true),
+                ("4k3/8/4r3/8/8/8/3NR3/4K3 b - - 0 1", true),
+                ("8/8/4k3/8/2b5/8/2B1K3/8 w - - 0 1", true),
+                ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", false),
+                ("8/8/8/3k4/7R/3K4/7r/8 w - - 0 1", false),
+            ] {
+                for time in [1_000_000, 10_000_000] {
+                    let pos = Position::from_fen(fen).unwrap();
+                    let mut w = Worker::new(0, Shared::new(4, 1));
+                    let limits = Limits { time: [Some(time); 2], inc: [time / 100; 2], node_time: 1, silent: true, ..Limits::default() };
+                    let (_, hard) = limits.budget(pos.stm, pos.occ().count_ones()).unwrap();
+                    let nodes = w.iterate(&pos, &limits).nodes;
+                    let most = (w.target_ms * tm_dead_most() as f64 / 100.0) as u64;
+                    assert_eq!(w.hard_ms, if dead { hard.min(most) } else { hard }, "{fen}, {time}");
+                    assert!(!dead || w.hard_ms < hard, "{fen}, {time}: {} of {hard}", w.hard_ms);
+                    assert!(nodes <= w.hard_ms + CHECK_NODES, "{fen}, {time}: {nodes} nodes of {}", w.hard_ms);
+                }
+            }
+        });
+    }
+
     /// A move that one pass at the root found better than the best so far is
     /// the answer of a search that is stopped in the next, but no longer once a
     /// pass has ended below its window. The outcomes of the passes are set here.
