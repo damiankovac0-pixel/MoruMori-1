@@ -818,6 +818,16 @@ impl Place {
     }
 }
 
+/// Whether an exchange falls short of what is asked (0 or above), for the tracer also whether narrowly, by 40.
+#[inline(always)]
+fn short_of(pos: &Position, mv: Move, least: i32) -> i32 {
+    if pos.see_ge(mv, least) {
+        -1 - 40 * (trace::ON && pos.see_ge(mv, least + 40)) as i32
+    } else {
+        40 * (trace::ON && !pos.see_ge(mv, least - 40)) as i32
+    }
+}
+
 /// Butterfly history slot; `threats` are the squares the opponent attacks.
 #[inline(always)]
 fn main_index(stm: usize, threats: u64, mv: Move) -> usize {
@@ -2410,12 +2420,10 @@ impl Worker {
                     - rfp_better() * improving as i32
                     + rfp_quiet() * (!tt_move.is_none() && !tt_move.is_noisy()) as i32
                     + rfp_former() * former_pv as i32;
-                if !(depth >= rfp_squeeze() && Self::squeezed(pos)) {
-                    trace.near(Move::NONE, Why::Reverse, depth * PLY, beta, here.weigh(eval - beta) - margin.max(rfp_least() * depth), 12);
-                }
                 // Standing still is no proof where every move may spoil the position.
-                if here.weigh(eval - beta) >= margin.max(rfp_least() * depth)
+                if (trace::ON || here.weigh(eval - beta) >= margin.max(rfp_least() * depth))
                     && !(depth >= rfp_squeeze() && Self::squeezed(pos))
+                    && trace.decide(Move::NONE, Why::Reverse, depth * PLY, beta, here.weigh(eval - beta) - margin.max(rfp_least() * depth), 12)
                     && trace.gives_up(Move::NONE, Why::Reverse, depth * PLY, beta)
                 {
                     return beta + (eval - beta) * rfp_keep() / 100;
@@ -2662,8 +2670,7 @@ impl Worker {
                 let count = seen as i32 - n_noisies as i32;
                 let few = if hist > 0 { few * lmp_praised() / 128 } else { few };
                 let most = few + (few * broken / promise_unit()).min(few * promise_most());
-                trace.near(mv, Why::Count, depth * PLY, alpha, count - most - 1, 1);
-                if count > few + (few * broken / promise_unit()).min(few * promise_most())
+                if trace.decide(mv, Why::Count, depth * PLY, alpha, count - most - 1, 1)
                     && trace.gives_up(mv, Why::Count, depth * PLY, alpha)
                 {
                     picker.skip_quiets = trace.gives_up(Move::NONE, Why::Rest, depth * PLY, alpha);
@@ -2691,11 +2698,8 @@ impl Worker {
                 let checks = at.danger.gives_check(pt, mv.to());
                 let hopes = !in_check && !checks && alpha < MATE_IN_MAX;
                 if quiet {
-                    if hopes {
-                        trace.near(mv, Why::Futility, depth * PLY, alpha, here.weigh(alpha - own_eval) - fut_base() - fut_mult() * reach / PLY, 12);
-                    }
                     // So far below alpha that no quiet move of this depth makes it good.
-                    if hopes && here.weigh(alpha - own_eval) >= fut_base() + fut_mult() * reach / PLY && trace.gives_up(mv, Why::Futility, depth * PLY, alpha) {
+                    if hopes && trace.decide(mv, Why::Futility, depth * PLY, alpha, here.weigh(alpha - own_eval) - fut_base() - fut_mult() * reach / PLY, 12) && trace.gives_up(mv, Why::Futility, depth * PLY, alpha) {
                         // The moves still to come have less history,
                         // unless this one was put before them for
                         // another reason. (Incipit has this idea too.)
@@ -2707,8 +2711,7 @@ impl Worker {
                         continue;
                     }
                     let bound = -hist_prune() * (reach / 64) / (PLY / 64) - hist_spare() - promise_spare() * broken;
-                    trace.near(mv, Why::History, depth * PLY, alpha, bound - hist - 1, 1000);
-                    if hist < -hist_prune() * (reach / 64) / (PLY / 64) - hist_spare() - promise_spare() * broken
+                    if trace.decide(mv, Why::History, depth * PLY, alpha, bound - hist - 1, 1000)
                         && trace.gives_up(mv, Why::History, depth * PLY, alpha)
                     {
                         continue;
@@ -2730,32 +2733,19 @@ impl Worker {
                     // stands: about what it would lose by staying may go with it.
                     let loss = see_quiet() * (reach / 32) * (reach / 32) / 1024
                         + see_hung() * (at.danger.threatened >> mv.from() & 1) as i32;
-                    if trace::ON {
-                        let spare = if pos.see_ge(mv, -loss) { -1 - 40 * pos.see_ge(mv, 40 - loss) as i32 } else { 40 * !pos.see_ge(mv, -loss - 40) as i32 };
-                        trace.near(mv, Why::Exchange, depth * PLY, alpha, spare, 40);
-                    }
-                    if !pos.see_ge(mv, -loss) && trace.gives_up(mv, Why::Exchange, depth * PLY, alpha) {
+                    if trace.decide(mv, Why::Exchange, depth * PLY, alpha, short_of(pos, mv, -loss), 40) && trace.gives_up(mv, Why::Exchange, depth * PLY, alpha) {
                         continue;
                     }
                 } else {
-                    if hopes && !mv.is_promo() {
-                        let spare = here.weigh(alpha - own_eval - SEE_VALUE[victim(pos, mv)]) - cfut_base() - cfut_mult() * reach / PLY - hist * cfut_hist() / 1024;
-                        trace.near(mv, Why::Small, depth * PLY, alpha, spare, 12);
-                    }
                     // A capture that cannot come near alpha even if it wins the piece.
                     if hopes
                         && !mv.is_promo()
-                        && here.weigh(alpha - own_eval - SEE_VALUE[victim(pos, mv)]) >= cfut_base() + cfut_mult() * reach / PLY + hist * cfut_hist() / 1024
+                        && trace.decide(mv, Why::Small, depth * PLY, alpha, here.weigh(alpha - own_eval - SEE_VALUE[victim(pos, mv)]) - cfut_base() - cfut_mult() * reach / PLY - hist * cfut_hist() / 1024, 12)
                         && trace.gives_up(mv, Why::Small, depth * PLY, alpha)
                     {
                         continue;
                     }
-                    if trace::ON {
-                        let least = -see_noisy() * depth - hist * see_hist() / 1024;
-                        let spare = if pos.see_ge(mv, least) { -1 - 40 * pos.see_ge(mv, least + 40) as i32 } else { 40 * !pos.see_ge(mv, least - 40) as i32 };
-                        trace.near(mv, Why::BadCapture, depth * PLY, alpha, spare, 40);
-                    }
-                    if !pos.see_ge(mv, -see_noisy() * depth - hist * see_hist() / 1024) && trace.gives_up(mv, Why::BadCapture, depth * PLY, alpha) {
+                    if trace.decide(mv, Why::BadCapture, depth * PLY, alpha, short_of(pos, mv, -see_noisy() * depth - hist * see_hist() / 1024), 40) && trace.gives_up(mv, Why::BadCapture, depth * PLY, alpha) {
                         continue;
                     }
                 }
