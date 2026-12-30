@@ -10,6 +10,7 @@ use std::os::fd::FromRawFd;
 use std::sync::atomic::Ordering::Relaxed;
 
 const PLY: i32 = 1024;
+pub const ON: bool = true;
 const WHYS: usize = 40;
 /// Plies left, 0 (quiescence) to 40.
 const DEEP: usize = 41;
@@ -140,6 +141,7 @@ struct State {
     lots: Vec<[(u64, Vec<String>); DEEP]>,
     per_lot: usize,
     dice: u64,
+    margin: Margin,
 }
 static mut STATE: Option<Box<State>> = None;
 
@@ -177,6 +179,7 @@ impl State {
             lots: (0..WHYS + 1).map(|_| std::array::from_fn(|_| (0, Vec::new()))).collect(),
             per_lot,
             dice: 0x9E37_79B9_7F4A_7C15,
+            margin: Margin::default(),
         }
     }
     fn roll(&mut self) -> u64 {
@@ -250,6 +253,10 @@ pub struct At<'a> {
 pub fn enter(pos: &Position, ply: usize, alpha: i32, beta: i32, left: i32, testing: bool, nodes: u64) -> At<'_> {
     if let Some(s) = state() {
         s.since[testing as usize][ply.min(259)] = nodes;
+        s.margin.now = nodes;
+        if s.margin.mode != Mode::Off && !testing {
+            s.margin.drop_from(ply);
+        }
         if s.counting {
             s.entered[testing as usize][bucket(left)] += 1;
         }
@@ -264,6 +271,15 @@ impl At<'_> {
         let w = why as u8;
         if !self.testing && !s.vetoes.is_empty() && s.vetoed(mix(self.pos.hash, code(mv, w))) {
             return false;
+        }
+        if s.margin.mode != Mode::Off && !self.testing && why != Why::Rest {
+            if s.margin.asked == Some((self.ply, mv.0, w)) {
+                s.margin.asked = None;
+                if self.other_way(s) {
+                    return false;
+                }
+            }
+            s.margin.left_out(self, mv, why, bar);
         }
         if s.counting {
             s.exits[w as usize][bucket(left)] += 1;
@@ -294,6 +310,9 @@ impl At<'_> {
     /// The depth of a look, or of the node: `given`, or `full` where the driver forbids less.
     pub fn shorter(&self, mv: Move, full: i32, given: i32) -> i32 {
         let Some(s) = state() else { return given };
+        if s.margin.mode != Mode::Off && !self.testing && !mv.is_none() {
+            return self.a_ply_beside(s, mv, given);
+        }
         if given >= full {
             return given;
         }
@@ -310,10 +329,14 @@ impl At<'_> {
         let Some(s) = state() else { return };
         let since = &mut s.since[self.testing as usize][self.ply.min(259)];
         let spent = nodes - std::mem::replace(since, nodes);
+        s.margin.now = nodes;
         if nodes >= s.limit {
             return;
         }
         let passed = score > alpha;
+        if s.margin.mode != Mode::Off && !self.testing {
+            s.margin.looked(self.ply, mv, passed);
+        }
         if s.counting {
             let deep = bucket(full + PLY);
             let add = |x: &mut Looks| {
@@ -347,6 +370,7 @@ impl At<'_> {
         let Some(s) = state() else { return };
         let since = &mut s.since[self.testing as usize][self.ply.min(259)];
         let spent = nodes - std::mem::replace(since, nodes);
+        s.margin.now = nodes;
         if s.counting {
             s.exits[why as usize][bucket(left)] += 1;
             s.noted[why as usize][bucket(left)] += spent;
@@ -357,6 +381,9 @@ impl At<'_> {
         if self.testing {
             return;
         }
+        if s.margin.mode != Mode::Off {
+            s.margin.node_done(self.ply, score >= self.beta, s.limit);
+        }
         s.clock += 1;
         let end = End { why: None, on: true, when: s.clock, best, score, beta: self.beta, asked: self.asked, left };
         let x = s.told(self.pos.hash);
@@ -366,6 +393,233 @@ impl At<'_> {
         if score < self.beta {
             x.low.take(end);
         }
+    }
+
+    // ----- The price at the margin -----
+
+    pub fn near(&self, mv: Move, why: Why, left: i32, bar: i32, spare: i32, width: i32) {
+        let Some(s) = state() else { return };
+        s.margin.asked = None;
+        if s.margin.mode == Mode::Off || self.testing || !(-width..width).contains(&spare) || bar.abs() > 1000 {
+            return;
+        }
+        let Some(event) = s.margin.pick(why as u8, left, spare >= 0, s.limit) else { return };
+        let event = Open { text: event + &self.told(why as u8, left, spare, bar, mv), ply: self.ply, mv, start: s.margin.now, high: None, pair: None };
+        if spare >= 0 {
+            // It fires: `gives_up` comes next, and sends a copy the other way.
+            s.margin.asked = Some((self.ply, mv.0, why as u8));
+            s.margin.next = Some(event);
+        } else {
+            // It does not: what the search now finds is held against giving up, which costs nothing.
+            s.margin.open.push(event);
+        }
+    }
+    /// A trial: both ways are searched, the other one in a copy of the process.
+    pub fn decide(&self, mv: Move, why: Why, left: i32, bar: i32, spare: i32, width: i32) -> bool {
+        let fires = spare >= 0;
+        let Some(s) = state() else { return fires };
+        if s.margin.mode == Mode::Off || self.testing || !(-width..width).contains(&spare) || bar.abs() > 1000 {
+            return fires;
+        }
+        let Some(event) = s.margin.pick(why as u8, left, fires, s.limit) else { return fires };
+        let mut event = Open { text: event + &self.told(why as u8, left, spare, bar, mv), ply: self.ply, mv, start: s.margin.now, high: None, pair: None };
+        match copy(s, &event) {
+            None => return !fires,
+            Some(answer) => event.pair = Some(answer),
+        }
+        s.margin.open.push(event);
+        fires
+    }
+    fn told(&self, why: u8, left: i32, spare: i32, bar: i32, mv: Move) -> String {
+        let mv = if mv.is_none() { "-".into() } else { mv.to_uci() };
+        format!("{}\t{left}\t{spare}\t{bar}\t{mv}\t{}", name(why), self.pos.fen())
+    }
+    /// The rule fires; a copy of the process goes on as if it had not. True in the copy.
+    fn other_way(&self, s: &mut State) -> bool {
+        let Some(event) = s.margin.next.take() else { return false };
+        match copy(s, &event) {
+            None => true,
+            Some(answer) => {
+                if answer != "-" {
+                    s.margin.say(&event.text, gave_up(&event), &answer);
+                }
+                false
+            }
+        }
+    }
+    /// A look by lot a ply deeper or less deep in a copy: what a ply is worth here, the measure for all the rest.
+    fn a_ply_beside(&self, s: &mut State, mv: Move, given: i32) -> i32 {
+        let deeper = s.roll() & 1 == 0 || given < 2 * PLY;
+        let left = if deeper { given + PLY } else { given };
+        if self.alpha.abs() > 1000 {
+            return given;
+        }
+        let short = given;
+        let Some(event) = s.margin.pick(LATE, left, !deeper, s.limit) else { return given };
+        let mut event = Open { text: event + &self.told(LATE, left, if deeper { 0 } else { -1 }, self.alpha, mv), ply: self.ply, mv, start: s.margin.now, high: None, pair: None };
+        match copy(s, &event) {
+            None => return if deeper { short + PLY } else { short - PLY },
+            Some(answer) => event.pair = Some(answer),
+        }
+        s.margin.open.push(event);
+        given
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Mode {
+    #[default]
+    Off,
+    /// The first pass only counts how many there are of each kind.
+    Count,
+    Draw,
+    /// A copy that follows one decision to its end.
+    Copy,
+}
+/// A decision whose end is awaited: the one move, or the whole node at `ply`.
+#[derive(Clone, Default)]
+struct Open {
+    text: String,
+    ply: usize,
+    mv: Move,
+    start: u64,
+    /// What the last look at the move said, and the nodes up to it.
+    high: Option<(bool, u64)>,
+    /// What the copy found.
+    pair: Option<String>,
+}
+#[derive(Default)]
+struct Margin {
+    mode: Mode,
+    now: u64,
+    quota: u64,
+    /// How often each kind came by in the first pass: reason, plies left, fired or not.
+    seen: HashMap<(u8, usize, bool), u64>,
+    asked: Option<(usize, u16, u8)>,
+    next: Option<Open>,
+    open: Vec<Open>,
+    answer: i32,
+    dice: u64,
+}
+impl Margin {
+    /// Is this one drawn? Then the head of its line.
+    fn pick(&mut self, why: u8, left: i32, fires: bool, limit: u64) -> Option<String> {
+        let key = (why, bucket(left), fires);
+        // Near the end of the search neither way would come to its end.
+        if self.mode == Mode::Copy || self.now > limit / 2 {
+            return None;
+        }
+        if self.mode == Mode::Count {
+            *self.seen.entry(key).or_default() += 1;
+            return None;
+        }
+        let of = self.seen.get(&key).copied().unwrap_or(1).max(1);
+        // The measure is wanted four times as well as what is measured by it.
+        let quota = if why == LATE { self.quota * 4 } else { self.quota };
+        self.dice = self.dice.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((self.dice >> 33) % of < quota).then(|| format!("{:.2}\t", of as f64 / quota.min(of) as f64))
+    }
+    /// The node at `ply` begins anew: what was open there or below will not be answered.
+    fn drop_from(&mut self, ply: usize) {
+        self.open.retain(|o| o.ply < ply);
+        self.over();
+    }
+    /// A copy that has nothing left to follow ends.
+    fn over(&self) {
+        if self.mode == Mode::Copy && self.open.is_empty() {
+            // SAFETY: only ever in the copy.
+            unsafe { _exit(0) }
+        }
+    }
+    fn say(&mut self, text: &str, fired: &str, not: &str) {
+        println!("M\t{text}\t{}\t{}", fired.replace(' ', "\t"), not.replace(' ', "\t"));
+    }
+    fn close(&mut self, o: Open, high: bool, nodes: u64) {
+        let own = format!("{} {nodes}", high as u8);
+        if self.mode == Mode::Copy {
+            // SAFETY: the pipe is this copy's own; it ends here.
+            unsafe {
+                std::fs::File::from_raw_fd(self.answer).write_all(own.as_bytes()).unwrap();
+                _exit(0);
+            }
+        }
+        // Fields: fired or short (claim, nodes), then not fired or deep.
+        let fires = !o.text.split('\t').nth(3).unwrap().starts_with('-');
+        match &o.pair {
+            None => self.say(&o.text, gave_up(&o), &own),
+            Some(p) if p == "-" => {}
+            Some(p) if fires => self.say(&o.text, &own, p),
+            Some(p) => self.say(&o.text, p, &own),
+        }
+    }
+    fn looked(&mut self, ply: usize, mv: Move, passed: bool) {
+        self.others_done(ply, mv);
+        for o in self.open.iter_mut().filter(|o| o.ply == ply && o.mv == mv) {
+            o.high = Some((passed, self.now));
+        }
+    }
+    /// Another move's turn at this ply: those before it have their answer.
+    fn others_done(&mut self, ply: usize, mv: Move) {
+        while let Some(i) = self.open.iter().position(|o| o.ply == ply && !o.mv.is_none() && o.mv != mv) {
+            let o = self.open.remove(i);
+            if let Some((high, at)) = o.high {
+                self.close(o.clone(), high, at - o.start);
+            }
+            self.over();
+        }
+    }
+    fn left_out(&mut self, at: &At, mv: Move, why: Why, bar: i32) {
+        if mv.is_none() {
+            let low = matches!(why, Why::HashLow | Why::Razor | Why::Low1) || why == Why::QsHash && bar < at.beta;
+            self.node_done(at.ply, !low, u64::MAX);
+            return;
+        }
+        // Left out by another rule: then this one decides nothing.
+        self.others_done(at.ply, mv);
+        while let Some(i) = self.open.iter().position(|o| o.ply == at.ply && o.mv == mv) {
+            let o = self.open.remove(i);
+            self.close(o, false, 0);
+        }
+    }
+    fn node_done(&mut self, ply: usize, high: bool, limit: u64) {
+        if self.now >= limit {
+            self.drop_from(ply);
+            return;
+        }
+        self.others_done(ply, Move::NONE);
+        while let Some(i) = self.open.iter().position(|o| o.ply == ply) {
+            let o = self.open.remove(i);
+            let nodes = self.now - o.start;
+            self.close(o, high, nodes);
+        }
+    }
+}
+/// What giving up claims, for no nodes: a move is not above the bar, a node is.
+fn gave_up(o: &Open) -> &'static str {
+    if o.mv.is_none() { "1 0" } else { "0 0" }
+}
+/// A copy of the process takes the other way: None in the copy, in the process itself what the copy found
+/// ("-": it came to no end).
+fn copy(s: &mut State, event: &Open) -> Option<String> {
+    let mut fds = [0i32; 2];
+    // SAFETY: plain system calls; the copy never comes back from its search.
+    unsafe {
+        assert_eq!(pipe(fds.as_mut_ptr()), 0);
+        let pid = fork();
+        assert!(pid >= 0, "no copy");
+        if pid == 0 {
+            close(fds[0]);
+            s.margin.mode = Mode::Copy;
+            s.margin.answer = fds[1];
+            s.margin.open = vec![event.clone()];
+            s.counting = false;
+            return None;
+        }
+        close(fds[1]);
+        let mut text = String::new();
+        std::fs::File::from_raw_fd(fds[0]).read_to_string(&mut text).unwrap();
+        waitpid(pid, std::ptr::null_mut(), 0);
+        Some(if text.is_empty() { "-".into() } else { text })
     }
 }
 
@@ -472,6 +726,11 @@ fn think(w: &mut Worker, pos: &Position, nodes: u64, log: bool) -> search::Searc
     all().limit = nodes;
     all().on = log;
     let r = w.iterate(pos, &Limits { nodes: Some(nodes), silent: true, ..Limits::default() });
+    if all().margin.mode == Mode::Copy {
+        // SAFETY: the copy came to no end of what it followed.
+        unsafe { _exit(0) }
+    }
+    all().margin.open.clear();
     all().on = false;
     r
 }
@@ -684,6 +943,52 @@ fn down(judge: &mut Judge, case: &Case, mut path: Vec<Move>, a: i32, kind: &str,
 }
 
 // ----- The program -----
+
+/// margin STRETCHES FROM TO PHASES NODES HASH QUOTA
+/// Every rule's nearest decisions, both ways (`near`, `decide`), and looks a ply deeper or less: lines M with the weight,
+/// the reason, plies left, how narrowly, the bar, move, position; then claim (1: above the bar) and nodes of the way
+/// that gives up or looks less, and of the other. QUOTA: so many for each reason, depth and side.
+/// With the feature `tune` TRACE_SET="name=value,.." sets constants first.
+pub fn margin(a: &[String]) {
+    let a = a.to_vec();
+    std::thread::Builder::new().stack_size(256 << 20).spawn(move || both_ways(&a)).unwrap().join().unwrap();
+}
+
+#[allow(static_mut_refs)]
+fn both_ways(a: &[String]) {
+    #[cfg(feature = "tune")]
+    for t in std::env::var("TRACE_SET").unwrap_or_default().split(',').filter(|t| !t.is_empty()) {
+        let (name, value) = t.split_once('=').unwrap();
+        assert!(crate::params::set(name, value.parse().unwrap()), "no constant {name}");
+    }
+    search::init_tables();
+    let number = |i: usize| a[i].parse::<u64>().unwrap();
+    let phases: Vec<usize> = a[3].split(',').map(|x| x.parse().unwrap()).collect();
+    // SAFETY: before any search.
+    unsafe { STATE = Some(Box::new(State::new(1 << 12, 0))) };
+    let mut crew = search::workers(&Shared::new(number(5) as usize, 1));
+    let text = std::fs::read_to_string(&a[0]).unwrap();
+    let last = *phases.iter().max().unwrap();
+    (all().margin.quota, all().margin.dice) = (number(6), 0x9E37_79B9 + number(1));
+    for mode in [Mode::Count, Mode::Draw] {
+        let mut searched = 0;
+        for line in text.lines().skip(number(1) as usize).take((number(2) - number(1)) as usize) {
+            crew[0].sh.tt.clear();
+            search::clear(&mut crew);
+            for (phase, fen) in line.split('\t').skip(1).enumerate().take(last + 1) {
+                all().margin.mode = if phases.contains(&phase) { mode } else { Mode::Off };
+                let r = think(&mut crew[0], &Position::read_fen(fen, false).unwrap(), number(4), true);
+                searched += if phases.contains(&phase) { r.nodes } else { 0 };
+            }
+        }
+        if mode == Mode::Draw {
+            println!("N\t{searched}");
+        }
+    }
+    for ((why, deep, fires), n) in &all().margin.seen {
+        println!("C\t{}\t{deep}\t{}\t{n}", name(*why), *fires as u8);
+    }
+}
 
 /// trace STRETCHES FROM TO PHASES NODES HASH JUDGE VERDICTS JUDGEHASH LOOK ROUNDS LOTS
 /// STRETCHES: a line a stretch of one game, a number and then positions, tabs between. PHASES: those looked at (3,5,7,9);
