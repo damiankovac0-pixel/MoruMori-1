@@ -75,15 +75,18 @@ params! {
     trend_half = 60, 8, 400, 10.0;
     // A result of captures alone moves the estimate by this share (1/128).
     heard_captures = 64, 0, 128, 7.0;
-    // A score beyond beta keeps depth + least over depth + least + half of it (1/16384 ply).
+    // A score beyond beta keeps depth + least over depth + least + half of it (1/64 ply).
     temper_least = 128, 0, 1024, 16.0;
     temper_half = 128, 0, 1024, 16.0;
     // Less than this is no ply any more, but quiescence (1/1024 ply).
     leaf = 512, 1, 1024, 60.0;
 
-    // ----- 3. The end by the estimate -----
-    // Share (1/1024) of the margin that a full trend takes off.
-    end_trend = 300, 0, 900, 40.0;
+    // The lead that ends a node: so much a ply and so much (1/16) for its square, less a
+    // sum for an evaluation that rises (all of it at the steepest), and so much a ply at least.
+    end_rise = 36, 5, 200, 5.0;
+    end_bow = 40, 0, 160, 5.0;
+    end_trend = 100, 0, 400, 10.0;
+    end_least = 4, 0, 60, 2.0;
 
     // ----- 4. Null move -----
     null_from = 3072, 1024, 8192, 300.0;
@@ -151,7 +154,8 @@ params! {
     // What the broken promise of the evaluation gives back where moves are left out.
     place_promise = 2500, 0, 8192, 200.0;
     place_promise_half = 80, 8, 600, 12.0;
-    // No look with so much less than nothing left (1/1024 ply).
+    // No look with less left than this share of the depth (1/1024), less a floor (1/1024 ply).
+    place_least = 340, 0, 900, 30.0;
     place_floor = 700, -1024, 3072, 70.0;
     // A first look is so deep at least, and at most so much deeper than the first move's.
     look_least = 1024, 1, 2048, 60.0;

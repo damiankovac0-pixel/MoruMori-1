@@ -113,6 +113,24 @@ fn doubling(depth: i32) -> i32 {
     place_price() * (lg(PLY + depth) - lg(PLY)) / 1024
 }
 
+/// The least look worth its nodes, in 1/1024 ply: a share of the depth, less a floor.
+/// Beside a deep search a very shallow look says little. (Counted: with the floor
+/// alone the nodes that fail tried twice as many moves as our last search from two
+/// plies on, and half a ply less of it cost no right answer from three plies on.)
+#[inline(always)]
+fn worth_a_look(depth: i32) -> i32 {
+    depth / 16 * place_least() / 64 - place_floor()
+}
+
+/// The lead, in centipawns, that ends a node of `depth` before its moves. It grows
+/// faster than depth, where the curve for a single move grows slower: a wrong end
+/// loses the whole node, a wrong word on a move that move alone.
+#[inline(always)]
+fn ends(depth: i32) -> i32 {
+    let d = depth / 16;
+    (end_rise() * d + end_bow() * (d * d / 64) / 16) / 64
+}
+
 /// A score beyond beta is less sure than its size suggests, the less the shallower
 /// the search it comes from: it is pulled towards beta.
 #[inline(always)]
@@ -2104,7 +2122,10 @@ impl Worker {
             // So far ahead that a search of this depth will not move it that much
             // (common knowledge). The margin has to go on growing with depth: a
             // wrong cut below a flat one is repeated in every iteration (-116 Elo).
-            let margin = curve(depth) * (1024 - trend * end_trend() / 1024) / 1024 + doubt;
+            // An evaluation that rises needs less of a lead, and by a fixed sum: at one
+            // ply hardly any. (With a trend that only scaled the margin the tree to ten
+            // plies was 1.7 times as large.)
+            let margin = (ends(depth) - end_trend() * (1024 + trend) / 2048).max(depth / 16 * end_least() / 64) + doubt;
             if !must_move && !former_pv && est < MATE_IN_MAX && beta > -MATE_IN_MAX && est - beta >= margin {
                 return temper(est, beta, 0);
             }
@@ -2320,7 +2341,7 @@ impl Worker {
                 if quiet {
                     // Whoever has nothing left, and all behind it, get no look; and so
                     // with those that cannot reach alpha.
-                    if hope < -place_floor() || !open && reach(reach_quiet()) <= alpha {
+                    if hope < worth_a_look(depth) || !open && reach(reach_quiet()) <= alpha {
                         picker.skip_quiets = true;
                         continue;
                     }
