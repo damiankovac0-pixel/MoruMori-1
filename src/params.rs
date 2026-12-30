@@ -337,15 +337,13 @@ params! {
 
     // ----- Leaving nodes early -----
     // Estimate above beta by mult * depth + curve * depth^2 / 16, less where the
-    // evaluation rises, more where the hash move is quiet or a principal variation once
-    // went through; at least so much a ply. And the share of the lead that is kept.
+    // evaluation rises, more where the hash move is quiet; at least so much a ply. And the share of the lead that is kept.
     // (The margin has to grow faster than depth: a wrong cut under a flat one comes back
     // in every iteration. With 20 and 8 the draft lost 30 +/- 16 at 200,000 nodes.)
     rfp_margin = 32, 5, 100, 4.0;
     rfp_curve = 32, 0, 80, 4.0;
     rfp_better = 85, 0, 160, 7.0;
     rfp_quiet = 29, 0, 120, 6.0;
-    rfp_former = 300, 0, 1000, 40.0;
     rfp_least = 4, 0, 20, 0.7;
     rfp_keep = 52, 0, 100, 6.0;
     // From this depth on such a cut asks first whether the side may be in a squeeze.

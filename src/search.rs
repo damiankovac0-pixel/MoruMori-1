@@ -2405,11 +2405,11 @@ impl Worker {
             // A lead that only the correction makes does not cut: the network itself must
             // reach beta, or the hash table say so. (An upper bound, which lowers the
             // estimate, does not.)
-            if !must_move && eval < MATE_IN_MAX && beta > -MATE_IN_MAX && (eval > own_eval || raw_eval >= beta) {
+            // Never where a principal variation once went through.
+            if !former_pv && !must_move && eval < MATE_IN_MAX && beta > -MATE_IN_MAX && (eval > own_eval || raw_eval >= beta) {
                 let margin = rfp_margin() * depth + rfp_curve() * depth * depth / 16
                     - rfp_better() * improving as i32
-                    + rfp_quiet() * (!tt_move.is_none() && !tt_move.is_noisy()) as i32
-                    + rfp_former() * former_pv as i32;
+                    + rfp_quiet() * (!tt_move.is_none() && !tt_move.is_noisy()) as i32;
                 // Standing still is no proof where every move may spoil the position.
                 if here.weigh(eval - beta) >= margin.max(rfp_least() * depth)
                     && !(depth >= rfp_squeeze() && Self::squeezed(pos))
