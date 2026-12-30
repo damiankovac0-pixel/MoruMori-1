@@ -113,6 +113,13 @@ fn doubling(depth: i32) -> i32 {
     place_price() * (lg(PLY + depth) - lg(PLY)) / 1024
 }
 
+/// How many quiets a node of `depth` can use, in doublings (1/1024): so many at one ply
+/// and so many more for each doubling of depth + 1.
+#[inline(always)]
+fn many(depth: i32) -> i32 {
+    many_base() + many_rise() * ((lg(PLY + depth) - lg(PLY)) / 16) / 64
+}
+
 /// The least look worth its nodes, in 1/1024 ply: a share of the depth, less a floor.
 /// Beside a deep search a very shallow look says little. (Counted: with the floor
 /// alone the nodes that fail tried twice as many moves as our last search from two
@@ -484,6 +491,8 @@ struct Stack {
     former_pv: bool,
     /// Row of the pawn history for the moves of this node.
     pawns: usize,
+    /// Cuts seen at this ply since the grandparent node was entered.
+    cuts: i32,
 }
 
 const EMPTY_STACK: Stack = Stack {
@@ -492,7 +501,7 @@ const EMPTY_STACK: Stack = Stack {
     excluded: Move::NONE,
     must_move: false,
     cont: CONT_NONE,
-    extended: 0,
+    cuts: 0, extended: 0,
     threats: 0,
     number: 0,
     former_pv: false,
@@ -2101,6 +2110,10 @@ impl Worker {
         }
         self.stack[s].static_eval = own;
         self.stack[s + 1].excluded = Move::NONE;
+        self.stack[s + 2].cuts = 0;
+        if root {
+            self.stack[s + 1].cuts = 0;
+        }
         self.stack[s].extended = if root { 0 } else { previous.extended };
 
         // The hash move will be examined: a deep enough score says it is good.
@@ -2236,6 +2249,11 @@ impl Worker {
             }
         }
 
+        // Without a hash move a node that matters is looked at less deep first.
+        let blind = !testing && tt_move.is_none() && (pv_node || cut_node) && depth >= blind_from();
+        let depth = if blind { depth - blind_less() } else { depth };
+        let whole = rounded(depth);
+
         // ----- 6. The exam of the hash move -----
         // One smooth curve on either side. Alone, it gets more depth the further the
         // others fell short, but what goes beyond one ply fades with what this path has
@@ -2341,7 +2359,11 @@ impl Worker {
                 if quiet {
                     // Whoever has nothing left, and all behind it, get no look; and so
                     // with those that cannot reach alpha.
-                    if hope < worth_a_look(depth) || !open && reach(reach_quiet()) <= alpha {
+                    // (The number and what the histories say, against how many a node of
+                    // this depth can use: a question of its own, not one of depth.)
+                    let known = score / 16 * place_history() / 64 * many_history() / 128;
+                    let crowd = lg(seen) - known - forgiven - trend * many_trend() / 1024 - many_mark() * former_pv as i32;
+                    if many_on() != 0 && crowd > many(depth) || many_on() == 0 && hope < worth_a_look(depth) || !open && reach(reach_quiet()) <= alpha {
                         picker.skip_quiets = true;
                         continue;
                     }
@@ -2391,7 +2413,17 @@ impl Worker {
                     let (after, child) = self.evaluate_after(&next, ply);
                     let after = child.map_or(after, |e| -heard(&e, -after));
                     place -= bend(after - alpha + after_usual(), place_after(), place_after_half());
+                    // What the table has on that position, on the side of alpha it is sure of.
+                    if let Some(e) = child {
+                        if e.bound & BOUND_UPPER != 0 && -e.score > alpha {
+                            place -= place_child();
+                        } else if e.bound & BOUND_LOWER != 0 && -e.score <= alpha {
+                            place += place_child();
+                        }
+                    }
                 }
+                // Where the replies to earlier moves cut one after another, the next will too.
+                place += bend((self.stack[s + 1].cuts - 1).max(0), place_below(), 3);
                 let look = (new_depth - price(place)).clamp(look_least(), new_depth + look_more());
                 score = -self.search(&next, -alpha - 1, -alpha, look, ply + 1, true);
                 if score > alpha && !self.stopped {
@@ -2478,6 +2510,7 @@ impl Worker {
         let (quiets, noisies) =
             unsafe { (quiets[..n_quiets].assume_init_ref(), noisies[..n_noisies].assume_init_ref()) };
         if best_score >= beta {
+            self.stack[s].cuts += 1;
             // The move that refuted this node is praised, those tried before it are
             // blamed (common knowledge).
             let bonus = lesson(depth);

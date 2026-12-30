@@ -154,6 +154,20 @@ params! {
     // What the broken promise of the evaluation gives back where moves are left out.
     place_promise = 2500, 0, 8192, 200.0;
     place_promise_half = 80, 8, 600, 12.0;
+    // Cuts seen below (the most, half of it at three), the child's table entry (either way),
+    // and what a node without a hash move loses from so many plies on (1/1024).
+    place_below = 0, 0, 6144, 150.0;
+    place_child = 0, 0, 4096, 110.0;
+    blind_less = 0, 0, 1536, 60.0;
+    blind_from = 3072, 1024, 8192, 250.0;
+    // How many quiets: doublings (1/1024) at depth 0, more for each doubling of depth + 1;
+    // what a full trend and a mark of the main line add, and the share (1/128) of history.
+    many_on = 0, 0, 1, 0.5;
+    many_base = 450, -2048, 6144, 90.0;
+    many_rise = 1670, 0, 4096, 70.0;
+    many_trend = 540, 0, 3072, 60.0;
+    many_mark = 0, -2048, 3072, 80.0;
+    many_history = 64, 0, 256, 10.0;
     // No look with less left than this share of the depth (1/1024), less a floor (1/1024 ply).
     place_least = 340, 0, 900, 30.0;
     place_floor = 700, -1024, 3072, 70.0;
