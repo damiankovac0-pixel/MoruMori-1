@@ -152,14 +152,14 @@ params! {
     corr_clip = 114, 32, 512, 10.0;
     // The least share, in 1/256, that the first lesson of an empty slot moves it by; the
     // n-th after it 2 / (2 + n) of that.
-    corr_first = 56, 0, 128, 6.0;
+    corr_first = 64, 0, 128, 6.0;
     // Doubt: how large an error the corrections leave, kept in the same slots. What is
     // taken for a place nobody knows, how fast a slot learns (1/256; the first lessons
     // as above), how loud all together speak (1/128), and the least, in centipawns.
     doubt_unknown = 40, 5, 120, 4.0;
     doubt_rate = 48, 4, 160, 6.0;
     doubt_first = 128, 0, 256, 12.0;
-    doubt_loud = 150, 0, 400, 12.0;
+    doubt_loud = 128, 0, 400, 12.0;
     doubt_least = 6, 1, 40, 1.0;
     // An error counts up to this many centipawns.
     doubt_clip = 140, 32, 160, 8.0;
@@ -271,7 +271,7 @@ params! {
     prune_node = 491, 0, 1200, 60.0;
     prune_mark = 444, -500, 2000, 60.0;
     // Quiets with alpha so far above the evaluation: base + mult per ply of effort.
-    fut_base = 105, 0, 300, 12.0;
+    fut_base = 114, 0, 300, 12.0;
     fut_mult = 60, 5, 200, 6.0;
     // Captures: the same with the victim added.
     cfut_base = 251, 0, 600, 24.0;
@@ -351,13 +351,13 @@ params! {
     // From this depth on such a cut asks first whether the side may be in a squeeze.
     rfp_squeeze = 3, 1, 128;
     // Null move: base + depth * slope + lead / div plies, in 1/1024 ply.
-    nmp_base = 5600, 2048, 9000, 250.0;
+    nmp_base = 5400, 2048, 9000, 250.0;
     // From this depth on.
     nmp_depth = 3, 1, 8;
     nmp_slope = 377, 100, 700, 25.0;
-    nmp_lead_div = 130, 30, 600, 12.0;
+    nmp_lead_div = 118, 30, 600, 12.0;
     // Most that the lead may add.
-    nmp_most = 3600, 512, 8192, 250.0;
+    nmp_most = 3800, 512, 8192, 250.0;
     // The lead of the evaluation it asks for, and how much less for each ply.
     nmp_lead = 24, -50, 200, 6.0;
     nmp_deep = 4, 0, 40, 1.5;
