@@ -70,7 +70,7 @@ for a in args:
                 _, w, why, left, spare, loss, n, d, mv, fen = l.rstrip('\n').split('\t')
                 # Rows that stand together are of the same few searches: they are drawn again as a whole.
                 if i % 1000 == 0: x = defaultdict(lambda: [0.0, 0.0]); blocks.append(x)
-                deep = max(1, (int(left) + 512) // 1024); b = next((j for j, (lo, hi) in enumerate(BANDS) if lo <= deep <= hi), None)
+                deep = max(1, (int(left.split(':')[0]) + 512) // 1024); b = next((j for j, (lo, hi) in enumerate(BANDS) if lo <= deep <= hi), None)
                 if b is None: continue
                 step = int(spare) // WIDTH[why]; side = {0: 'in', -1: 'out'}.get(step, step); loss = max(-CAP, min(CAP, int(loss))); w = float(w)
                 c = x[why, side, b]; c[0] += w * loss; c[1] += w * int(n); t = tally[why, side]; t[0] += 1; t[1] += int(d); t[2] += loss > 0

@@ -2808,7 +2808,7 @@ impl Worker {
                         let hope = static_eval + fut_base() + fut_mult() * reach / PLY + fut_doubt() * doubt / 64
                             + fut_trend() * slope / 128
                             + fut_men() * men(pos) / 8;
-                        if trace.decide(mv, Why::Futility, depth * PLY, alpha, alpha - hope, 12) && trace.gives_up(mv, Why::Futility, depth * PLY, alpha) {
+                        if trace.decide(mv, Why::Futility, reach, alpha, alpha - hope, 12) && trace.gives_up(mv, Why::Futility, depth * PLY, alpha) {
                             // The moves still to come have less history,
                             // unless this one was put before them for
                             // another reason. (Incipit has this idea too.)
@@ -2821,7 +2821,7 @@ impl Worker {
                         }
                     }
                     let bound = -hist_prune() * (reach / 64) / (PLY / 64) - hist_spare() - promise_spare() * unseen;
-                    if near && trace.decide(mv, Why::History, depth * PLY, alpha, bound - hist - 1, 1000)
+                    if near && trace.decide(mv, Why::History, reach, alpha, bound - hist - 1, 1000)
                         && trace.gives_up(mv, Why::History, depth * PLY, alpha)
                     {
                         continue;
@@ -2845,14 +2845,14 @@ impl Worker {
                     if at.danger.threatened >> mv.from() & 1 != 0 {
                         loss += see_hung();
                     }
-                    if near && trace.decide(mv, Why::Exchange, depth * PLY, alpha, short_of(pos, mv, -loss), 40) && trace.gives_up(mv, Why::Exchange, depth * PLY, alpha) {
+                    if near && trace.decide(mv, Why::Exchange, reach, alpha, short_of(pos, mv, -loss), 40) && trace.gives_up(mv, Why::Exchange, depth * PLY, alpha) {
                         continue;
                     }
                 } else {
                     // A capture that cannot come near alpha even if it wins the piece.
                     if !in_check && !checks && near && !mv.is_promo() && alpha < MATE_IN_MAX {
                         let hope = static_eval + cfut_base() + cfut_mult() * reach / PLY + SEE_VALUE[victim(pos, mv)] + hist / 8;
-                        if trace.decide(mv, Why::Small, depth * PLY, alpha, alpha - hope, 12) && trace.gives_up(mv, Why::Small, depth * PLY, alpha) {
+                        if trace.decide(mv, Why::Small, reach, alpha, alpha - hope, 12) && trace.gives_up(mv, Why::Small, depth * PLY, alpha) {
                             continue;
                         }
                     }
