@@ -59,6 +59,9 @@ mod quiet {
     use crate::position::Position;
     use crate::types::Move;
 
+    /// Whether anybody listens: what only the driver needs is not reckoned otherwise.
+    pub const ON: bool = false;
+
     #[derive(Clone, Copy)]
     pub struct At;
 
@@ -82,6 +85,15 @@ mod quiet {
         pub fn note(&self, _: Why, _: i32, _: u64) {}
         #[inline(always)]
         pub fn ended(&self, _: Move, _: i32, _: i32) {}
+        /// How narrowly a rule fires: `spare` (its own unit) at or above 0, it does. Asked where everything else that
+        /// the rule wants is given, and answered by the driver with the price of those within `width`.
+        #[inline(always)]
+        pub fn near(&self, _: Move, _: Why, _: i32, _: i32, _: i32, _: i32) {}
+        /// The same where to fire is only a trial, that may fail: whether to fire.
+        #[inline(always)]
+        pub fn decide(&self, _: Move, _: Why, _: i32, _: i32, spare: i32, _: i32) -> bool {
+            spare >= 0
+        }
     }
 }
 

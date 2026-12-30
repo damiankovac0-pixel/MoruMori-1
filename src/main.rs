@@ -100,6 +100,8 @@ fn run_command() {
         None => uci::run(),
         #[cfg(feature = "trace")]
         Some("trace") => trace::run(&args[1..]),
+        #[cfg(feature = "trace")]
+        Some("margin") => trace::margin(&args[1..]),
         Some("bench") => bench::run(args.get(1).and_then(|s| s.parse().ok())),
         Some("perft") => {
             if !perft_suite() {
