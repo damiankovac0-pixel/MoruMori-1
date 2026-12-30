@@ -106,14 +106,11 @@ fn curve(depth: i32) -> i32 {
     curve_rise() * depth / (PLY + depth / curve_bend())
 }
 
-/// So much less than nothing a move may have left and still get a look, the least one there
-/// is. The dearer the node, the less that look costs beside it. (Counted: with one floor for
-/// all depths what the queue left out would have mended 5,400 answers for a million nodes
-/// at one and two plies, which is what a ply buys there, but 1,500 at six to nine, three
-/// times that.)
+/// What a doubling of a move's place costs at a node of `depth`, in 1/1024 ply:
+/// `place_price` times the logarithm of depth + 1, depth counted in plies.
 #[inline(always)]
-fn place_floor_at(depth: i32) -> i32 {
-    place_floor() + depth / 16 * place_floor_rise() / 64
+fn doubling(depth: i32) -> i32 {
+    place_price() * (lg(PLY + depth) - lg(PLY)) / 1024
 }
 
 /// A score beyond beta is less sure than its size suggests, the less the shallower
@@ -2251,7 +2248,7 @@ impl Worker {
         // history: "3 + depth * depth quiets" is this law with one floor for all
         // depths, and by our counts reductions follow the logarithm of the chance that
         // a look is overturned, 0.5 to 0.9 ply a doubling.
-        let doubling = place_price() * lg(PLY + depth) / 1024;
+        let doubling = doubling(depth);
         let price = |place: i32| doubling * (place / 4) / 256;
         let mut node = place_cut() * cut_node as i32
             - place_mark() * former_pv as i32
@@ -2323,7 +2320,7 @@ impl Worker {
                 if quiet {
                     // Whoever has nothing left, and all behind it, get no look; and so
                     // with those that cannot reach alpha.
-                    if hope < -place_floor_at(depth) || !open && reach(reach_quiet()) <= alpha {
+                    if hope < -place_floor() || !open && reach(reach_quiet()) <= alpha {
                         picker.skip_quiets = true;
                         continue;
                     }
@@ -3198,6 +3195,21 @@ mod count_tests {
             w.own_size = false;
             assert_ne!(w.evaluate(&pos, 0), own, "{fen}");
         }
+    }
+
+    /// The laws in the units they are meant in: a logarithm that knows whole powers and
+    /// what lies between them, a doubling that costs its price at one ply and twice that at
+    /// three, a curve that begins with its rise, and steps without a step.
+    #[test]
+    fn the_laws_keep_their_units() {
+        for x in 1..200_000 {
+            assert!((lg(x) as f64 / 1024.0 - (x as f64).log2()).abs() < 0.012, "{x}: {}", lg(x));
+        }
+        assert_eq!([doubling(0), doubling(PLY), doubling(3 * PLY), doubling(15 * PLY)], [0, 1, 2, 4].map(|n| n * place_price()));
+        assert!((curve(PLY / 8) * 8 - curve_rise()).abs() <= 8 && curve(20 * PLY) < 20 * curve(PLY) && curve(20 * PLY) > curve(19 * PLY));
+        assert_eq!([bend(-60, 1000, 60), bend(0, 1000, 60), bend(60, 1000, 60)], [-500, 0, 500]);
+        assert_eq!([rounded(PLY / 2 - 1), rounded(PLY / 2), rounded(7 * PLY)], [0, 1, 7]);
+        assert_eq!(lesson(learn_half()), learn_most() / 2);
     }
 
     /// Standing pat in quiescence is the evaluation's word, and no second one

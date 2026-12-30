@@ -151,9 +151,8 @@ params! {
     // What the broken promise of the evaluation gives back where moves are left out.
     place_promise = 2500, 0, 8192, 200.0;
     place_promise_half = 80, 8, 600, 12.0;
-    // No look with so much less than nothing left (1/1024 ply), and so much more a ply.
-    place_floor = 350, -1024, 3072, 70.0;
-    place_floor_rise = 300, 0, 1024, 40.0;
+    // No look with so much less than nothing left (1/1024 ply).
+    place_floor = 700, -1024, 3072, 70.0;
     // A first look is so deep at least, and at most so much deeper than the first move's.
     look_least = 1024, 1, 2048, 60.0;
     look_more = 0, 0, 2048, 60.0;
