@@ -2437,7 +2437,7 @@ impl Worker {
                 && trace.decide(Move::NONE, Why::Null, depth * PLY, beta, lead - nmp_lead() + nmp_deep() * depth, 12)
             {
                 let more = (here.weigh(eval - beta) * PLY / nmp_lead_div()).min(nmp_most());
-                let left = depth - (nmp_base() + depth * nmp_slope() + more) / PLY;
+                let left = trace.beside(Why::Null, depth * PLY, beta, depth - (nmp_base() + depth * nmp_slope() + more) / PLY);
                 let mut next = *pos;
                 next.make_null();
                 self.sh.tt.prefetch(next.table_key());
@@ -2514,7 +2514,7 @@ impl Worker {
                     self.stack[s].number = 0;
                     let owed = self.borrowed;
                     let mut score = -self.qsearch(&next, -bar, -bar + 1, ply + 1);
-                    let d = (depth - probcut_less()).max(0);
+                    let d = trace.beside(Why::ProbCut, depth * PLY, beta, (depth - probcut_less()).max(0));
                     if score >= bar && d > 0 {
                         score = -self.search(&next, -bar, -bar + 1, d, ply + 1, false);
                     }

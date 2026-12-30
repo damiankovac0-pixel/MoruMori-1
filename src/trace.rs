@@ -89,6 +89,11 @@ mod quiet {
         /// the rule wants is given, and answered by the driver with the price of those within `width`.
         #[inline(always)]
         pub fn near(&self, _: Move, _: Why, _: i32, _: i32, _: i32, _: i32) {}
+        /// The depth of a search that tries to prove the node, null move or ProbCut, in plies.
+        #[inline(always)]
+        pub fn beside(&self, _: Why, _: i32, _: i32, given: i32) -> i32 {
+            given
+        }
         /// The same where to fire is only a trial, that may fail: whether to fire.
         #[inline(always)]
         pub fn decide(&self, _: Move, _: Why, _: i32, _: i32, spare: i32, _: i32) -> bool {
