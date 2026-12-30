@@ -1,0 +1,75 @@
+# Throwaway: exact changes against what they stand on, built as the release is, in turns before the same moves (turns/turns.py),
+# on GitHub's runners. The line: turns/LINE.md. turns/run.txt: RUNNERS_X86 RUNNERS_ARM MINUTES NODES_A_MOVE.
+name: the recapture in one step, by turns
+on:
+  push:
+    branches: ["bench/recapture-turns"]
+permissions:
+  contents: read
+env:
+  LAYOUTS: 12    # orders of the functions a runner, program and kind of build; no two runners have the same
+  BENCH: 968910
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      runners: ${{ steps.p.outputs.runners }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: p
+        run: |
+          read -r x86 arm rest < turns/run.txt
+          echo "runners=$(python3 -c "import json; print(json.dumps([dict(shard=i, on='ubuntu-latest' if i < $x86 else 'ubuntu-24.04-arm') for i in range($x86 + $arm)]))")" | tee -a "$GITHUB_OUTPUT"
+  turns:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runners) }}
+    name: turns (${{ matrix.shard }})
+    runs-on: ${{ matrix.on }}
+    continue-on-error: ${{ matrix.on != 'ubuntu-latest' }}
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 10
+      - name: Build
+        run: |
+          command -v ld.lld || { l=$(ls /usr/bin/ld.lld-* 2>/dev/null | sort -V | tail -1); if [[ $l ]]; then sudo ln -s "$l" /usr/local/bin/ld.lld; else sudo apt-get -q update && sudo apt-get -qy install lld; fi; }
+          rustup component add llvm-tools
+          lscpu | grep "Model name"; free -m; df -h .; cat /sys/kernel/mm/transparent_hugepage/enabled
+          bash turns/build.sh ${{ matrix.shard }} "$LAYOUTS" "$BENCH" "$(nproc)"
+          df -h .
+      - name: Turns
+        run: |
+          read -r x86 arm minutes nodes < turns/run.txt
+          python3 turns/turns.py scripts/speed_games.txt ${{ matrix.shard }} "$nodes" "$minutes" "$(nproc)" > turns-${{ matrix.shard }}.jsonl
+          python3 turns/read.py turns-*.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: turns-${{ matrix.shard }}
+          path: turns-*.jsonl
+      # Last, so that it costs no seats: the suite with the change, on the kinds of processor that are rarely at hand.
+      - name: Suite
+        run: |
+          has=" $(grep -m1 '^flags' /proc/cpuinfo || true) "
+          if [[ $(uname -m) == aarch64 ]]; then f='-C target-cpu=generic'
+          elif [[ $has == *" avx512_vnni "* && $has == *" avx512_bitalg "* && $has == *" avx512_vbmi2 "* && $has == *" avx512vbmi "* ]]; then f='-C target-cpu=x86-64-v4 -C target-feature=+avx512vnni,+avx512vbmi,+avx512vbmi2,+avx512bitalg'
+          else f='-C target-cpu=x86-64-v3'; fi
+          export RUSTFLAGS=$f; echo "$f"
+          cargo test --release --locked --bins
+          cargo test --release --locked --test uci -- --test-threads=1
+  read:
+    needs: turns
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: turns-*
+          merge-multiple: true
+          path: all
+      - run: python3 turns/read.py --all all/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"

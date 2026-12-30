@@ -1605,6 +1605,9 @@ impl Worker {
     }
 
     fn check_stop(&mut self) {
+        if self.nodes % CHECK_NODES == 0 && let Some(turns) = &mut *crate::turns::TURNS.lock().unwrap() {
+            turns.over();
+        }
         self.sh.nodes[self.id].store(self.nodes, Relaxed);
         #[cfg(single)]
         crate::single::hear(&self.sh);
@@ -3172,6 +3175,9 @@ impl Worker {
         self.start = limits.start.unwrap_or_else(Instant::now);
         self.node_time = limits.node_time;
         self.nodes = 0;
+        if let Some(turns) = &mut *crate::turns::TURNS.lock().unwrap() {
+            turns.begin();
+        }
         self.stopped = false;
         self.stack = [EMPTY_STACK; MAX_PLY + SS + 4];
         self.hist.low.fill(0);
