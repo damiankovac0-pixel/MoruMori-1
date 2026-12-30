@@ -217,9 +217,9 @@ params! {
     // first centipawns of a mean place counts this / 128, further ones less: `bent`),
     // counted from that of the mean late move; cutoffs below (per cutoff past the
     // first); and what the hash table knows of the position it leads to.
-    eff_after = 2048, 0, 6000, 130.0;
-    after_bend = 250, 40, 2000, 25.0;
-    after_mean = -120, -400, 0;
+    eff_after = 2755, 0, 6000, 130.0;
+    after_bend = 130, 40, 2000, 25.0;
+    after_mean = -104, -400, 0;
     eff_cutoffs = 404, 0, 900, 40.0;
     eff_cutoffs_most = 4, 1, 20;
     eff_child_good = 1040, -500, 3072, 110.0;
