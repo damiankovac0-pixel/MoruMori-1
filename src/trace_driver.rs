@@ -446,6 +446,7 @@ impl At<'_> {
             return None;
         }
         let head = s.margin.pick(why, left, step, s.limit)?;
+        let asked = left;
         let (pos, left, bar, mv) = if up == 0 { (*self.pos, left + PLY * (why == LATE) as i32, bar, mv) } else {
             let at = &s.margin.line[ply];
             let here = if up == 1 { self.pos.hash } else { s.margin.line[ply + 1].pos.hash };
@@ -457,7 +458,7 @@ impl At<'_> {
             }
         };
         let said = if mv.is_none() { "-".into() } else { mv.to_uci() };
-        let text = format!("{head}{}\t{left}\t{spare}\t{bar}\t{said}\t{}", name(why), pos.fen());
+        let text = format!("{head}{}\t{left}:{asked}\t{spare}\t{bar}\t{said}\t{}", name(why), pos.fen());
         Some(Open { text, ply, mv, start: s.margin.now, high: None, pair: None })
     }
 }

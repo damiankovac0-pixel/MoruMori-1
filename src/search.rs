@@ -2699,7 +2699,7 @@ impl Worker {
                 let hopes = !in_check && !checks && alpha < MATE_IN_MAX;
                 if quiet {
                     // So far below alpha that no quiet move of this depth makes it good.
-                    if hopes && trace.decide(mv, Why::Futility, depth * PLY, alpha, here.weigh(alpha - own_eval) - fut_base() - fut_mult() * reach / PLY, 12) && trace.gives_up(mv, Why::Futility, depth * PLY, alpha) {
+                    if hopes && trace.decide(mv, Why::Futility, reach, alpha, here.weigh(alpha - own_eval) - fut_base() - fut_mult() * reach / PLY, 12) && trace.gives_up(mv, Why::Futility, depth * PLY, alpha) {
                         // The moves still to come have less history,
                         // unless this one was put before them for
                         // another reason. (Incipit has this idea too.)
@@ -2711,7 +2711,7 @@ impl Worker {
                         continue;
                     }
                     let bound = -hist_prune() * (reach / 64) / (PLY / 64) - hist_spare() - promise_spare() * broken;
-                    if trace.decide(mv, Why::History, depth * PLY, alpha, bound - hist - 1, 1000)
+                    if trace.decide(mv, Why::History, reach, alpha, bound - hist - 1, 1000)
                         && trace.gives_up(mv, Why::History, depth * PLY, alpha)
                     {
                         continue;
@@ -2733,14 +2733,14 @@ impl Worker {
                     // stands: about what it would lose by staying may go with it.
                     let loss = see_quiet() * (reach / 32) * (reach / 32) / 1024
                         + see_hung() * (at.danger.threatened >> mv.from() & 1) as i32;
-                    if trace.decide(mv, Why::Exchange, depth * PLY, alpha, short_of(pos, mv, -loss), 40) && trace.gives_up(mv, Why::Exchange, depth * PLY, alpha) {
+                    if trace.decide(mv, Why::Exchange, reach, alpha, short_of(pos, mv, -loss), 40) && trace.gives_up(mv, Why::Exchange, depth * PLY, alpha) {
                         continue;
                     }
                 } else {
                     // A capture that cannot come near alpha even if it wins the piece.
                     if hopes
                         && !mv.is_promo()
-                        && trace.decide(mv, Why::Small, depth * PLY, alpha, here.weigh(alpha - own_eval - SEE_VALUE[victim(pos, mv)]) - cfut_base() - cfut_mult() * reach / PLY - hist * cfut_hist() / 1024, 12)
+                        && trace.decide(mv, Why::Small, reach, alpha, here.weigh(alpha - own_eval - SEE_VALUE[victim(pos, mv)]) - cfut_base() - cfut_mult() * reach / PLY - hist * cfut_hist() / 1024, 12)
                         && trace.gives_up(mv, Why::Small, depth * PLY, alpha)
                     {
                         continue;
