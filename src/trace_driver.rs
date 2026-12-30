@@ -974,14 +974,19 @@ pub fn margin(a: &[String]) {
     std::thread::Builder::new().stack_size(256 << 20).spawn(move || both_ways(&a)).unwrap().join().unwrap();
 }
 
-#[allow(static_mut_refs)]
-fn both_ways(a: &[String]) {
+/// With the feature `tune` the constants named in TRACE_SET.
+fn set_first() {
     #[cfg(feature = "tune")]
     for t in std::env::var("TRACE_SET").unwrap_or_default().split(',').filter(|t| !t.is_empty()) {
         let (name, value) = t.split_once('=').unwrap();
         assert!(crate::params::set(name, value.parse().unwrap()), "no constant {name}");
     }
     search::init_tables();
+}
+
+#[allow(static_mut_refs)]
+fn both_ways(a: &[String]) {
+    set_first();
     let number = |i: usize| a[i].parse::<u64>().unwrap();
     let phases: Vec<usize> = a[3].split(',').map(|x| x.parse().unwrap()).collect();
     // SAFETY: before any search.
@@ -1023,6 +1028,7 @@ pub fn run(a: &[String]) {
 
 #[allow(static_mut_refs)]
 fn inner(a: &[String]) {
+    set_first();
     let number = |i: usize| a[i].parse::<u64>().unwrap();
     let phases: Vec<usize> = a[3].split(',').map(|x| x.parse().unwrap()).collect();
     let (nodes, look, rounds) = (number(4), number(9), number(10));

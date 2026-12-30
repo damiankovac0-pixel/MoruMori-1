@@ -1,0 +1,60 @@
+# Which rule of the search is too bold, which too careful, before any tune? (src/trace.rs, `decide` and `beside`) Every
+# search named in trace/margin-order.txt walks stretches of our own games; where a rule fires or does not by little, both
+# ways are searched and the judge says which was wrong. Started by a push to count/margin*. Then: gh run download RUN;
+# python3 trace/margin.py read NAME='*/NAME-*.d'.
+name: Margin
+on:
+  push:
+    branches: ['count/margin*']
+permissions:
+  contents: read
+jobs:
+  walk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    env:
+      SHARD: ${{ matrix.shard }}
+      SHARDS: 20
+      PHASES: 2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          mkdir -p out bin
+          cargo build --release 2>&1 | tail -1
+          cp target/release/MoruMori-1 bin/judge
+          grep -v '^#' trace/margin-order.txt | while read -r name ref bench _; do
+            dir=../$name
+            [ "$ref" = . ] && ref=$GITHUB_SHA
+            git fetch -q --depth 1 origin "$ref"
+            git worktree add -q "$dir" FETCH_HEAD
+            (cd "$dir" && CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target cargo build --release --features trace,tune 2>&1 | tail -1)
+            cp target/release/MoruMori-1 "bin/$name"
+            got=$("bin/$name" bench | tail -1 | cut -d' ' -f1)
+            [ "$got" = "$bench" ] || { echo "$name: bench $got, not $bench"; exit 1; }
+          done
+      - name: Walk
+        run: |
+          cores=$(nproc); lines=$(grep -c . trace/stretches.tsv)
+          part() {
+            k=$((SHARD * cores + $1)); all=$((SHARDS * cores)); from=$((k * lines / all)); to=$(((k + 1) * lines / all))
+            grep -v '^#' trace/margin-order.txt | while read -r name _ _ nodes quota wide judge set; do
+              TRACE_SET=$set TRACE_WIDE=$wide bin/$name margin trace/stretches.tsv $from $to $PHASES $nodes 16 $quota > out/$name-$k.txt < /dev/null || echo "$name $k failed"
+              python3 trace/margin.py judge bin/judge $judge out/$name-$k.txt out/$name-$k.d < /dev/null
+            done
+          }
+          for i in $(seq 0 $((cores - 1))); do part $i & done; wait
+          # The lines without their positions are what the reader needs, and a tenth of the size.
+          for f in out/*.d; do cut -f1-8 "$f" | sed 's/$/\t-\t-/' > "$f.s"; mv "$f.s" "$f"; grep -P '^[NC]\t' "${f%d}txt" > "$f.n"; mv "$f.n" "${f%d}txt"; done
+          wc -l out/*.d | tail -1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: margin-${{ matrix.shard }}
+          path: out
