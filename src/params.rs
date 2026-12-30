@@ -153,6 +153,9 @@ params! {
     // The least share, in 1/256, that the first lesson of an empty slot moves it by; the
     // n-th after it 2 / (2 + n) of that.
     corr_first = 56, 0, 128, 6.0;
+    // The doubt of every place, in 1/256 of the one the margins are given by: the mean of
+    // the draft that measures it, over twelve of our games at 200,000 to 300,000 nodes a move.
+    doubt_even = 208, 32, 2048;
     // Slots a side of each table, as a power of two.
     corr_bits = 16, 12, 16;
     // What the network's score is worth by the men on the board (search.rs), and

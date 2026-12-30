@@ -1641,8 +1641,8 @@ impl Worker {
         let [p, w, b, m, l, f] = said.map(Lesson::error);
         let correction =
             (p * corr_pawn() + (w + b) * corr_nonpawn() + m * corr_minor() + l * corr_moves() + f * corr_moves4()) / 256 / CORR_GRAIN;
-        // For a match: every place is a mean one, and the doubt is neither read nor learned.
-        Place { correction, ..Place::MEAN }
+        // For a match: the same doubt everywhere, neither read nor learned.
+        Place { correction, doubt: doubt_even(), trust: (1 << 16) / doubt_even() }
     }
 
     /// Static evaluation as the search uses it: faded as the fifty-move
