@@ -1,2 +1,6 @@
-# What the workflow trace.yml walks: a name, a ref with the hooks (. is this branch), its bench.
+# What the workflow trace.yml walks: a name, a ref with the hooks (. is this branch), its bench (- for any), a patch.
+# The three patches plant a fault that is known, to see whether the readers name it.
 now . 968910
+queen . - trace/planted-queen.patch
+reverse . - trace/planted-reverse.patch
+late . - trace/planted-late.patch

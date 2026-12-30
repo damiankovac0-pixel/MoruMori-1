@@ -1,0 +1,12 @@
+diff --git a/src/search.rs b/src/search.rs
+index b26348a5..32f4a3fa 100644
+--- a/src/search.rs
++++ b/src/search.rs
+@@ -2955,6 +2955,7 @@ impl Worker {
+                     + eff_pv_after() * pv_node as i32
+                     + eff_pv_first() * (pv_node && seen <= 5) as i32;
+                 let d = plies(look).max(1);
++                let d = if depth >= 6 && seen > 3 { (d - 2).max(1) } else { d };
+                 let d = trace.shorter(mv, new_depth * PLY, d * PLY) / PLY;
+                 self.stack[s].spared = new_depth * PLY - look;
+                 score = -self.search(&next, -alpha - 1, -alpha, d, ply + 1, true);

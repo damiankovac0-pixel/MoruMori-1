@@ -1,0 +1,13 @@
+diff --git a/src/search.rs b/src/search.rs
+index b26348a5..e1c0e557 100644
+--- a/src/search.rs
++++ b/src/search.rs
+@@ -2413,7 +2413,7 @@ impl Worker {
+                     - rfp_place() * place(previous.number) / 8;
+                 // Up to two pieces of ours under attack by cheaper ones move the
+                 // margin; they are only looked for where that decides.
+-                let beats = |more: i32| eval - beta >= (margin + more).max(depth * 4);
++                let beats = |more: i32| eval - beta >= (margin + more - 60).max(depth * 4);
+                 let most = 2 * rfp_hung();
+                 // A lead that only the correction makes does not cut: the
+                 // network itself must reach beta, or the hash table say so. (An

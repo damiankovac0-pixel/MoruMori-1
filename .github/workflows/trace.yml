@@ -28,17 +28,16 @@ jobs:
           mkdir -p out bin
           cargo build --release 2>&1 | tail -1
           cp target/release/MoruMori-1 bin/judge
-          grep -v '^#' trace/order.txt | while read -r name ref bench; do
-            dir=.
-            if [ "$ref" != . ]; then
-              git fetch -q --depth 1 origin "$ref"
-              git worktree add -q "../$name" FETCH_HEAD
-              dir=../$name
-            fi
-            (cd "$dir" && cargo build --release --features trace 2>&1 | tail -1)
-            cp "$dir/target/release/MoruMori-1" "bin/$name"
+          grep -v '^#' trace/order.txt | while read -r name ref bench patch; do
+            dir=../$name
+            [ "$ref" = . ] && ref=$GITHUB_SHA
+            git fetch -q --depth 1 origin "$ref"
+            git worktree add -q "$dir" FETCH_HEAD
+            [ -z "$patch" ] || git -C "$dir" apply "$PWD/$patch"
+            (cd "$dir" && CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target cargo build --release --features trace 2>&1 | tail -1)
+            cp target/release/MoruMori-1 "bin/$name"
             got=$("bin/$name" bench | tail -1 | cut -d' ' -f1)
-            [ "$got" = "$bench" ] || { echo "$name: bench $got, not $bench"; exit 1; }
+            [ "$bench" = - ] || [ "$got" = "$bench" ] || { echo "$name: bench $got, not $bench"; exit 1; }
           done
       - name: Walk
         run: |

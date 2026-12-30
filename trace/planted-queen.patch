@@ -1,0 +1,14 @@
+diff --git a/src/search.rs b/src/search.rs
+index b26348a5..04ad1cd3 100644
+--- a/src/search.rs
++++ b/src/search.rs
+@@ -2743,6 +2743,9 @@ impl Worker {
+                 continue;
+             }
+             let pt = type_of(pos.piece_on(mv.from()));
++            if quiet && pt == QUEEN && depth <= 8 && prunable && best_score > -MATE_IN_MAX && trace.gives_up(mv, Why::Move1, depth * PLY, alpha) {
++                continue;
++            }
+ 
+             // ----- The facts of the move -----
+             let mut own = spare(quiet, depth, seen);
