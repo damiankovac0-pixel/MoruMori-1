@@ -81,7 +81,6 @@ pub fn exp(x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::params::*;
 
     /// Numbers that can be told apart between the two.
     fn apart(a: f64, b: f64) -> u64 {
@@ -115,17 +114,9 @@ mod tests {
     }
 
     /// The numbers the search makes of them (src/search.rs) are the same:
-    /// `init_tables`, `chances` and the time a move is given.
+    /// `chances` and the time a move is given.
     #[test]
     fn same_in_the_search() {
-        for (base, div) in [(eff_noisy_base(), eff_noisy_div()), (eff_quiet_base(), eff_quiet_div())] {
-            let spare = |ln: fn(f64) -> f64, d: i32, m: i32| {
-                ((base as f64 / 100.0 + ln(d as f64) * ln(m as f64) * 100.0 / div as f64) * 1024.0) as i32
-            };
-            for (d, m) in (1..64).flat_map(|d| (1..64).map(move |m| (d, m))) {
-                assert_eq!(spare(log, d, m), spare(f64::ln, d, m), "depth {d}, move {m}");
-            }
-        }
         for score in -32_000..=32_000 {
             for men in 2..=32 {
                 let full = men as f64 / 32.0;
