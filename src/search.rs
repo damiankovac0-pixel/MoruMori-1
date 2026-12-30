@@ -19,6 +19,7 @@
 //!
 //! Depth is counted in 1/1024 ply and handed on exactly; only the hash table rounds it.
 
+use crate::hanging::Hanging;
 use crate::attacks::{bishop_attacks, king_attacks, knight_attacks, pawn_attacks, rook_attacks};
 use crate::eval;
 use crate::machine::Crew;
@@ -2310,6 +2311,8 @@ impl Worker {
         let mut best_move = Move::NONE;
         let mut seen = 0;
         let mut tried = 0;
+        // What hangs, once a late quiet asks.
+        let mut hanging: Option<Hanging> = None;
         // The moves tried, not cleared before: most nodes try one or two.
         let mut quiets = [const { MaybeUninit::<Move>::uninit() }; 64];
         let mut noisies = [const { MaybeUninit::<Move>::uninit() }; 32];
@@ -2349,6 +2352,14 @@ impl Worker {
                     best_score
                 };
                 let forgiven = bend((promised - best_score).max(0), place_promise(), place_promise_half());
+                // A quiet that leaves a piece hanging for nothing stands further back. (Up to
+                // four plies from the leaves 1.2% of them beat alpha, of the others 10%.)
+                if place_hang() != 0 && quiet && !in_check && new_depth - price(place - forgiven) < hang_to() {
+                    let hanging = hanging.get_or_insert_with(|| Hanging::new(pos, &at.danger));
+                    if hanging.leaves(pos, &at.danger, type_of(pos.piece_on(mv.from())), mv) {
+                        place += place_hang();
+                    }
+                }
                 let hope = new_depth - price(place - forgiven);
                 let checks = at.danger.gives_check(type_of(pos.piece_on(mv.from())), mv.to());
                 // The gap to alpha that a look of the depth it would get can still close.
@@ -2372,14 +2383,21 @@ impl Worker {
                         self.sh.tt.prefetch(pos.table_key_after(mv));
                     }
                     // What it may lose in an exchange grows with the look it gets.
-                    if !pos.see_ge(mv, -(curve(hope.max(0)) * risk_quiet() / 256)) {
+                    // (A piece that something cheaper attacks may lose what staying would cost it.)
+                    let ahead = (hope.max(0) + PLY) / 16;
+                    let mut loss = curve(hope.max(0)) * risk_quiet() / 256 + risk_bow() * (ahead * ahead / 64) / 1024;
+                    if at.danger.threatened >> mv.from() & 1 != 0 {
+                        loss += SEE_VALUE[type_of(pos.piece_on(mv.from()))] * risk_stake() / 1024;
+                    }
+                    if !pos.see_ge(mv, -loss) {
                         continue;
                     }
                 } else {
                     if !open && !mv.is_promo() && reach(reach_noisy()) + SEE_VALUE[victim(pos, mv)] <= alpha {
                         continue;
                     }
-                    if !pos.see_ge(mv, -(curve(depth) * risk_noisy() / 256)) {
+                    let known = hist_entry(&self.hist.capt, capt_index(pos, at.danger.by_any, mv)) * risk_history() / 1024;
+                    if !pos.see_ge(mv, -(curve(depth) * risk_noisy() / 256 + depth / 16 * risk_line() / 64 + known)) {
                         continue;
                     }
                 }

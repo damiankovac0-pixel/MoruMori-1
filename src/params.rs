@@ -154,6 +154,16 @@ params! {
     // What the broken promise of the evaluation gives back where moves are left out.
     place_promise = 2500, 0, 8192, 200.0;
     place_promise_half = 80, 8, 600, 12.0;
+    // What an exchange may lose: a quiet so much (1/16 centipawn) for the square of the plies
+    // ahead and this share (1/1024) of a piece already attacked by a cheaper one, a capture so
+    // much a ply and this share (1/1024) of its history.
+    risk_bow = 0, 0, 1200, 25.0;
+    risk_stake = 0, 0, 1536, 60.0;
+    risk_line = 0, 0, 300, 9.0;
+    risk_history = 0, 0, 64, 3.0;
+    // Doublings (1/1024) for a quiet that leaves a piece hanging, asked below so much depth left.
+    place_hang = 0, 0, 8192, 250.0;
+    hang_to = 4096, 0, 12288, 400.0;
     // Cuts seen below (the most, half of it at three), the child's table entry (either way),
     // and what a node without a hash move loses from so many plies on (1/1024).
     place_below = 0, 0, 6144, 150.0;
