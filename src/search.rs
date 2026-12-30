@@ -792,6 +792,10 @@ impl Lesson {
 /// a late move whose evaluation lies so many doubts below alpha beats it as often
 /// in a calm place as in a wild one. The size of the correction, which stood for
 /// doubt before, tells 2 to 6% of the size of the next error, this 31 to 38%.
+///
+/// (Luminex also keeps with each correction how unsure it is, GaiaChess scales its
+/// margins by a doubt from other sources; Stockfish, Reckless, Stormphrax,
+/// Viridithas, Triumviratus, Cinder and Clarity go by the size of the correction.)
 #[derive(Clone, Copy)]
 struct Place {
     /// The error to take off the evaluation, in centipawns.
@@ -2378,6 +2382,7 @@ impl Worker {
         }
 
         // No line is made longer once it is so many times as long as the iteration is deep.
+        // (Like idea: Stockfish, Obsidian, PlentyChess, Integral, Caissa, Starzix.)
         let deeper_yet = (ply as i32) < self.root_depth * longest() / 4;
 
         // The hash move will be tested against the others: a deep enough
@@ -2643,6 +2648,7 @@ impl Worker {
             // Leaving out rests on the word of the evaluation. By how much the best move
             // so far has broken it: then more quiets are tried, and a bad history excuses
             // less. (Two plies were worse than one, by our count, for want of this.)
+            // (Like idea: Stockfish 16.1 to 17.1.)
             let broken = if best_score > -MATE_IN_MAX { here.weigh(promise - best_score).max(0) } else { 0 };
 
             // ----- What the move says of its own depth -----
@@ -2790,6 +2796,7 @@ impl Worker {
                     if alpha.abs() < MATE_IN_MAX {
                         // The chance that a late move beats alpha falls by a factor of 2.5 for
                         // the first doubts its evaluation lies below, less for each further one.
+                        // (Like idea: Incipit, Coda.)
                         stands = here.weigh(after - alpha);
                         spared -= eff_after() * (bent(stands) - bent(after_mean())) / 128;
                     }
@@ -2802,6 +2809,7 @@ impl Worker {
                     }
                 }
                 // While nothing comes near alpha the next one is looked at more closely.
+                // (Like idea: Incipit.)
                 spared -= eff_short() * (here.weigh(alpha - best_score).clamp(0, short_most()) - short_mean()) / 128;
                 // A reply that refutes the move we are about to play is worth
                 // more than any other; the wrong ones stood early in the list.
