@@ -22,12 +22,16 @@ fn bucket(left: i32) -> usize {
 }
 fn name(why: u8) -> String {
     if why == LATE { return "Late".into() } else if why == FIRST { return "FirstShort".into() } else if why == SHORT { return "NodeShort".into() }
+    if why == NULL_PLY { return "NullPly".into() } else if why == PROB_PLY { return "ProbPly".into() }
     // SAFETY: only values of the enum are ever stored.
     format!("{:?}", unsafe { std::mem::transmute::<u8, Why>(why) })
 }
 /// Three reasons that no exit gives: a later or the first move looked at too short, a node made shorter.
 const LATE: u8 = 200;
 const SHORT: u8 = 201;
+/// The depth of the null move's search, and of ProbCut's: a ply more or less of it.
+const NULL_PLY: u8 = 203;
+const PROB_PLY: u8 = 204;
 const FIRST: u8 = 202;
 
 fn of_quiescence(why: u8) -> bool {
@@ -430,6 +434,23 @@ impl At<'_> {
         s.margin.open.push(event);
         fires
     }
+    /// The search that tries to prove a node (null move, ProbCut), by lot a ply deeper or less deep in a copy.
+    pub fn beside(&self, why: Why, left: i32, bar: i32, given: i32) -> i32 {
+        let Some(s) = state() else { return given };
+        if s.margin.mode == Mode::Off || self.testing || bar.abs() > 1000 {
+            return given;
+        }
+        let why = if why == Why::Null { NULL_PLY } else { PROB_PLY };
+        let deeper = s.roll() & 1 == 0 || given < 1;
+        let Some(event) = s.margin.pick(why, left, -(deeper as i32), s.limit) else { return given };
+        let mut event = Open { text: event + &self.told(why, left, if deeper { 0 } else { -1 }, bar, Move::NONE), ply: self.ply, mv: Move::NONE, start: s.margin.now, high: None, pair: None };
+        match copy(s, &event) {
+            None => return if deeper { given + 1 } else { given - 1 },
+            Some(answer) => event.pair = Some(answer),
+        }
+        s.margin.open.push(event);
+        given
+    }
     fn told(&self, why: u8, left: i32, spare: i32, bar: i32, mv: Move) -> String {
         let mv = if mv.is_none() { "-".into() } else { mv.to_uci() };
         format!("{}\t{left}\t{spare}\t{bar}\t{mv}\t{}", name(why), self.pos.fen())
@@ -520,7 +541,7 @@ impl Margin {
         }
         let of = self.seen.get(&key).copied().unwrap_or(1).max(1);
         // The measure is wanted four times as well as what is measured by it.
-        let quota = if why == LATE { self.quota * 4 } else { self.quota };
+        let quota = if [LATE, NULL_PLY, PROB_PLY].contains(&why) { self.quota * 4 } else { self.quota };
         self.dice = self.dice.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         ((self.dice >> 33) % of < quota).then(|| format!("{:.2}\t", of as f64 / quota.min(of) as f64))
     }

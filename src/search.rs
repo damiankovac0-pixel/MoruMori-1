@@ -2456,7 +2456,7 @@ impl Worker {
                 // With half a pawn to spare a look a ply shallower says the same in all
                 // but 1 to 4 of 10,000 cases. (Like idea: Stockfish.)
                 let short = static_eval >= beta + 50 && depth * PLY - r >= PLY;
-                let left = depth - r / PLY - short as i32;
+                let left = trace.beside(Why::Null, depth * PLY, beta, depth - r / PLY - short as i32);
                 let mut next = *pos;
                 next.make_null();
                 self.sh.tt.prefetch(next.table_key());
@@ -2550,7 +2550,7 @@ impl Worker {
                     self.stack[s].number = 0;
                     let owed = self.borrowed;
                     let mut score = -self.qsearch(&next, -bar, -bar + 1, ply + 1);
-                    let d = (depth - probcut_less()).max(0);
+                    let d = trace.beside(Why::ProbCut, depth * PLY, beta, (depth - probcut_less()).max(0));
                     if score >= bar && d > 0 {
                         score = -self.search(&next, -bar, -bar + 1, d, ply + 1, false);
                     }
