@@ -52,8 +52,6 @@ const CORR_SIZE: usize = 65536;
 /// kings, the last two moves, the last move and the one three plies before it.
 const CORR_TABLES: usize = 6;
 const CORR_GRAIN: i32 = 256;
-/// Parts of a centipawn in which the tables keep the size of what a correction left.
-const LEFT_GRAIN: i32 = 16;
 /// By men on the board (2-5, 6-9, .. 30-32), in 1/200: what a score of the
 /// network is worth more or less than its number, by the results of games of
 /// our 1,024 wide networks at 10+0.1 (logistic fit of result to score).
@@ -755,10 +753,8 @@ fn lesson(depth: i32, mult: i32, sub: i32, max: i32) -> i32 {
     (mult * depth - sub).min(max).max(0) + (depth - 8).max(0) * learn_deep()
 }
 
-/// A slot of the correction tables, in one number, so that what is read together
-/// lies together: what the evaluation was wrong by (16 bits), how many lessons it
-/// has had (4 bits, up to 15) and how large an error was left all the same, above
-/// or below that of a place nobody knows (12 bits).
+/// A slot of the correction tables, in one number: what the evaluation was wrong by
+/// (16 bits) and how many lessons it has had (4 bits, up to 15).
 #[derive(Clone, Copy)]
 struct Lesson(u32);
 
@@ -772,12 +768,8 @@ impl Lesson {
         (self.0 >> 16 & 15) as i32
     }
     #[inline(always)]
-    fn left(self) -> i32 {
-        self.0 as i32 >> 20
-    }
-    #[inline(always)]
-    fn of(error: i32, number: i32, left: i32) -> Lesson {
-        Lesson(error as i16 as u16 as u32 | (number.min(15) as u32) << 16 | (left.clamp(-2048, 2047) as u32) << 20)
+    fn of(error: i32, number: i32) -> Lesson {
+        Lesson(error as i16 as u16 as u32 | (number.min(15) as u32) << 16)
     }
 }
 
@@ -1649,12 +1641,8 @@ impl Worker {
         let [p, w, b, m, l, f] = said.map(Lesson::error);
         let correction =
             (p * corr_pawn() + (w + b) * corr_nonpawn() + m * corr_minor() + l * corr_moves() + f * corr_moves4()) / 256 / CORR_GRAIN;
-        // All tables have the same say in the doubt: with weights of their own they
-        // foretold no more.
-        let left: i32 = said.map(Lesson::left).iter().sum();
-        let still = (doubt_unknown() * LEFT_GRAIN + left * doubt_loud() / (128 * CORR_TABLES as i32)).max(doubt_least() * LEFT_GRAIN);
-        let doubt = ((still + doubt_rest() * LEFT_GRAIN) * 256 / ((doubt_mean() + doubt_rest()) * LEFT_GRAIN)).clamp(32, 2048);
-        Place { correction, doubt, trust: (1 << 16) / doubt }
+        // For a match: every place is a mean one, and the doubt is neither read nor learned.
+        Place { correction, ..Place::MEAN }
     }
 
     /// Static evaluation as the search uses it: faded as the fifty-move
@@ -1686,7 +1674,6 @@ impl Worker {
         // limit, so what was learned stays while nothing speaks against it.
         let share = ((depth + 1) * corr_sum_gain() / 16).min(corr_sum_rate());
         let error = diff.clamp(-corr_clip(), corr_clip()) * CORR_GRAIN;
-        let left = (diff.abs().min(doubt_clip()) - doubt_unknown()) * LEFT_GRAIN;
         let limit = corr_limit() * CORR_GRAIN;
         let (corr, slots) = match &self.sh.common {
             Some(common) => (&common.corr[..], self.corr_slots(pos, ply, common.more)),
@@ -1701,8 +1688,7 @@ impl Worker {
             let young = |first: i32| first * 2 / (2 + e.number());
             let step = error * share.max(young(corr_first())) / 256;
             let error = (e.error() + step - e.error() * step.abs() / limit).clamp(-limit, limit);
-            let moved = e.left() + (left - e.left()) * doubt_rate().max(young(doubt_first())) / 256;
-            corr[slot].store(Lesson::of(error, e.number() + 1, moved).0, Relaxed);
+            corr[slot].store(Lesson::of(error, e.number() + 1).0, Relaxed);
         }
     }
 
@@ -4205,45 +4191,15 @@ mod shared_tests {
         });
     }
 
-    /// The three parts of a lesson come back as they went into its slot.
+    /// The parts of a lesson come back as they went into its slot.
     #[test]
     fn a_lesson_keeps_its_parts() {
         for error in [-32768, -12288, -1, 0, 1, 777, 12288, 32767] {
             for number in [0, 1, 14, 15, 40] {
-                for left in [-2048, -640, -1, 0, 1, 1920, 2047, 5000] {
-                    let l = Lesson::of(error, number, left);
-                    assert_eq!((l.error(), l.number(), l.left()), (error, number.min(15), left.min(2047)));
-                }
+                let l = Lesson::of(error, number);
+                assert_eq!((l.error(), l.number()), (error, number.min(15)));
             }
         }
-    }
-
-    /// Where results stay near the evaluation a place is trusted more and more, where
-    /// they lie far from it on both sides less and less; and an unknown place is the
-    /// same for everybody.
-    #[test]
-    fn doubt_follows_the_errors() {
-        deep(|| {
-            let pos = Position::from_fen("4k3/pp3ppp/2n5/8/8/2N5/PP3PPP/4K3 w - - 0 1").unwrap();
-            let doubts = |error: i32| {
-                let w = Worker::new(0, Shared::new(1, 1));
-                (0..12)
-                    .map(|i| {
-                        let doubt = w.place(&pos, 6).doubt;
-                        w.learn_correction(&pos, 6, if i % 2 == 0 { error } else { -error }, 8);
-                        doubt
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let (calm, wild) = (doubts(2), doubts(300));
-            assert_eq!(calm[0], wild[0]);
-            assert!(calm.is_sorted_by(|a, b| a >= b) && calm[11] < calm[0], "{calm:?}");
-            assert!(wild.is_sorted_by(|a, b| a <= b) && wild[11] > wild[0], "{wild:?}");
-            // A distance weighs more where less is doubted, and margins the other way.
-            let at = |doubt: i32| Place { correction: 0, doubt, trust: (1 << 16) / doubt };
-            assert!(at(128).weigh(50) == 100 && at(256).weigh(50) == 50 && at(512).weigh(50) == 25);
-            assert!(at(128).margin(50) == 25 && at(256).margin(50) == 50 && at(512).margin(50) == 100);
-        });
     }
 
     /// One thread has nobody to ask, to tell or to borrow from.
