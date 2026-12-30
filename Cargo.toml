@@ -15,6 +15,9 @@ helper = []
 tune = []
 # Why moves and nodes were given up (src/trace.rs), for measurements only.
 trace = []
+# The tune build with a mode that counts how much each constant changes of a search
+# (src/steps.rs, scripts/steps.py; needs a system with fork).
+steps = ["tune"]
 # Threat inputs (docs/threats-v2.md). Not needed for a network that has them:
 # build.rs sees that. For speed tests with a format 3 network without them
 # (MORUMORI_BUNDLE), whose threat rows are then made up.

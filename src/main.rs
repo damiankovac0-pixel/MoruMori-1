@@ -38,6 +38,8 @@ mod search;
 mod single;
 #[cfg(test)]
 mod slow;
+#[cfg(feature = "steps")]
+mod steps;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -101,6 +103,8 @@ fn run_command() {
         #[cfg(feature = "trace")]
         Some("trace") => trace::run(&args[1..]),
         Some("bench") => bench::run(args.get(1).and_then(|s| s.parse().ok())),
+        #[cfg(feature = "steps")]
+        Some("steps") => steps::run(&args[1..]),
         Some("perft") => {
             if !perft_suite() {
                 std::process::exit(1);

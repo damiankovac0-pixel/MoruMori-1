@@ -1,0 +1,60 @@
+# Counts how much of a search each constant decides and flags those that a tune should not
+# take as they are: dead, asleep at the tune's step, too coarse, out of range
+# (scripts/steps.py). No games. Four runners, some twelve minutes.
+#
+# Runs by hand, or when a branch run/steps-* is pushed: the engine is the one of that branch.
+name: Steps
+run-name: "steps ${{ github.ref_name }}: ${{ github.sha }}"
+on:
+  workflow_dispatch:
+  push:
+    branches: ["run/steps-*"]
+permissions:
+  contents: read
+jobs:
+  count:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          cargo build --release --locked --features steps
+          target/release/MoruMori-1 bench 2>&1 | tail -1
+      - name: Count
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          timeout 20m python3 scripts/steps.py count target/release/MoruMori-1 --jobs "$(nproc)" \
+            --part "$PART/4" --positions 80 -o "part-$PART.gz"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: part-${{ matrix.part }}
+          path: "*.gz"
+  read:
+    needs: count
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: parts
+          merge-multiple: true
+      - run: |
+          python3 scripts/steps.py read parts/part-*.gz --out steps.txt
+          { echo '```'; cat steps.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: steps
+          path: steps.txt
