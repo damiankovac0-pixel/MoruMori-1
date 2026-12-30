@@ -128,7 +128,8 @@ struct State {
     told: Vec<Told>,
     vetoes: Vec<u64>,
     sieve: [u64; 64],
-    since: [u64; 260],
+    /// Nodes at the last word of each ply; apart for a node that is being tested on the way.
+    since: [[u64; 260]; 2],
     exits: [[u64; DEEP]; WHYS],
     noted: [[u64; DEEP]; WHYS],
     entered: [[u64; DEEP]; 2],
@@ -166,7 +167,7 @@ impl State {
             told: vec![Told::default(); size / 2],
             vetoes: Vec::new(),
             sieve: [0; 64],
-            since: [0; 260],
+            since: [[0; 260]; 2],
             exits: [[0; DEEP]; WHYS],
             noted: [[0; DEEP]; WHYS],
             entered: [[0; DEEP]; 2],
@@ -248,7 +249,7 @@ pub struct At<'a> {
 
 pub fn enter(pos: &Position, ply: usize, alpha: i32, beta: i32, left: i32, testing: bool, nodes: u64) -> At<'_> {
     if let Some(s) = state() {
-        s.since[ply.min(259)] = nodes;
+        s.since[testing as usize][ply.min(259)] = nodes;
         if s.counting {
             s.entered[testing as usize][bucket(left)] += 1;
         }
@@ -307,8 +308,8 @@ impl At<'_> {
     #[allow(clippy::too_many_arguments)]
     pub fn looked(&self, look: Look, mv: Move, number: usize, full: i32, given: i32, alpha: i32, score: i32, nodes: u64) {
         let Some(s) = state() else { return };
-        let spent = nodes - s.since[self.ply.min(259)];
-        s.since[self.ply.min(259)] = nodes;
+        let since = &mut s.since[self.testing as usize][self.ply.min(259)];
+        let spent = nodes - std::mem::replace(since, nodes);
         if nodes >= s.limit {
             return;
         }
@@ -344,8 +345,8 @@ impl At<'_> {
     }
     pub fn note(&self, why: Why, left: i32, nodes: u64) {
         let Some(s) = state() else { return };
-        let spent = nodes - s.since[self.ply.min(259)];
-        s.since[self.ply.min(259)] = nodes;
+        let since = &mut s.since[self.testing as usize][self.ply.min(259)];
+        let spent = nodes - std::mem::replace(since, nodes);
         if s.counting {
             s.exits[why as usize][bucket(left)] += 1;
             s.noted[why as usize][bucket(left)] += spent;

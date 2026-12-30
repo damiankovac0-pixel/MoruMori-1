@@ -1,0 +1,60 @@
+# Why does a search throw right moves away? (src/trace.rs) Each search named in trace/order.txt plays stretches of our own
+# games at 100,000 nodes a move; this branch's plain build judges at 4,000,000. Started by a push to count/trace*. The
+# three readers in trace/ take the results: gh run download RUN; python3 trace/faults.py now='*/now-*.txt'.
+name: Trace
+on:
+  push:
+    branches: ['count/trace*']
+permissions:
+  contents: read
+jobs:
+  walk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    env:
+      SHARD: ${{ matrix.shard }}
+      SHARDS: 20
+      PHASES: 2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          mkdir -p out bin
+          cargo build --release 2>&1 | tail -1
+          cp target/release/MoruMori-1 bin/judge
+          grep -v '^#' trace/order.txt | while read -r name ref bench; do
+            dir=.
+            if [ "$ref" != . ]; then
+              git fetch -q --depth 1 origin "$ref"
+              git worktree add -q "../$name" FETCH_HEAD
+              dir=../$name
+            fi
+            (cd "$dir" && cargo build --release --features trace 2>&1 | tail -1)
+            cp "$dir/target/release/MoruMori-1" "bin/$name"
+            got=$("bin/$name" bench | tail -1 | cut -d' ' -f1)
+            [ "$got" = "$bench" ] || { echo "$name: bench $got, not $bench"; exit 1; }
+          done
+      - name: Walk
+        run: |
+          cores=$(nproc); lines=$(grep -c . trace/stretches.tsv)
+          part() {
+            k=$((SHARD * cores + $1)); all=$((SHARDS * cores)); from=$((k * lines / all)); to=$(((k + 1) * lines / all))
+            python3 trace/verdicts.py bin/judge trace/stretches.tsv $from $to $PHASES 4000000 128 out/verdicts-$k.tsv
+            grep -v '^#' trace/order.txt | while read -r name _; do
+              bin/$name trace trace/stretches.tsv $from $to $PHASES 100000 16 bin/judge out/verdicts-$k.tsv 64 400000 5 4 > out/$name-$k.txt < /dev/null || echo "$name $k failed"
+              python3 trace/wrong.py judge bin/judge 60000 out/$name-$k.txt out/$name-$k.wrong < /dev/null
+            done
+          }
+          for i in $(seq 0 $((cores - 1))); do part $i & done; wait
+          grep -hc '^P' out/*.txt | paste -sd+ | bc
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: trace-${{ matrix.shard }}
+          path: out
