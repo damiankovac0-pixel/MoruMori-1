@@ -2053,7 +2053,13 @@ impl Worker {
         }
         let bound = if best >= beta { BOUND_LOWER } else { BOUND_UPPER };
         trace.ended(best_move, best, 0);
-        self.sh.tt.store(pos.table_key(), best_move, best, raw_eval, 0, bound, former_pv, ply);
+        // What the table knows as "at least", and no move here has beaten, is not "at most".
+        let known = !in_check
+            && best_move.is_none()
+            && entry.is_some_and(|e| e.bound == BOUND_LOWER && e.score == best && best > static_eval);
+        if !known {
+            self.sh.tt.store(pos.table_key(), best_move, best, raw_eval, 0, bound, former_pv, ply);
+        }
         self.no_less(pos, ply, best.max(least))
     }
 
@@ -2543,6 +2549,7 @@ impl Worker {
         let mut costs = [const { MaybeUninit::<u64>::uninit() }; 64];
         let mut cut_cost = 0;
         let (mut n_quiets, mut n_noisies) = (0, 0);
+        let mut quiets_seen = 0;
         let tt_noisy = tt_move.is_noisy();
         let alpha_before = alpha;
         // Quiets after this many are left out, sooner where the evaluation falls. (In
@@ -2572,6 +2579,7 @@ impl Worker {
             }
             seen += 1;
             let quiet = !mv.is_noisy();
+            quiets_seen += quiet as usize;
             let pt = type_of(pos.piece_on(mv.from()));
             // The first moves of a main-line node are never left out: they are the first
             // rivals of the line. Nor is any before one is searched.
@@ -2601,7 +2609,8 @@ impl Worker {
                     continue;
                 }
             }
-            let mut own = spare(quiet, depth, seen);
+            let by_place = spare(quiet, depth, seen);
+            let mut own = by_place;
             if quiet {
                 own -= hist * PLY / eff_hist_quiet();
                 own -= eff_attack() * at.danger.attacks_dearer(pt, mv.to()) as i32;
@@ -2737,6 +2746,10 @@ impl Worker {
                         }
                     }
                 }
+                // How deep a quiet is looked at goes by its place among the quiets:
+                // behind several captures it may be the first. Whether it is left
+                // out above goes by its place among all.
+                spared += spare(quiet, depth, if quiet { quiets_seen } else { seen }) - by_place;
                 // While nothing comes near alpha the next one is looked at more closely.
                 spared -= eff_short() * ((alpha - best_score).clamp(0, short_most()) - short_mean()) / 128;
                 // A reply that refutes the move we are about to play is worth
@@ -3674,6 +3687,20 @@ mod count_tests {
         };
         assert_eq!(nodes(take), 1);
         assert!(nodes(Move::NONE) > 1);
+    }
+
+    /// Quiescence stands on a lower bound of the hash table that no move of its own
+    /// beats: that bound stays, and does not come back as an upper one.
+    #[test]
+    fn at_least_does_not_become_at_most() {
+        crate::tests::init();
+        let pos = Position::from_fen("6k1/5ppp/8/8/8/8/3P1PPP/6K1 w - - 0 1").unwrap();
+        let mut w = Worker::new(0, Shared::new(1, 1));
+        let raw = w.evaluate(&pos, 1);
+        w.sh.tt.store(pos.table_key(), pos.parse_move("d2d4").unwrap(), raw + 50, raw, 2, BOUND_LOWER, false, 1);
+        assert_eq!(w.qsearch(&pos, raw + 100, raw + 101, 1), raw + 50);
+        let e = w.probe(&pos, 1).unwrap();
+        assert_eq!((e.bound, e.depth, e.score), (BOUND_LOWER, 2, raw + 50));
     }
 
     /// A lead that only the correction makes cuts nothing, and an upper bound in
