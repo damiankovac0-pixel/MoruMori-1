@@ -95,9 +95,30 @@ const PV_W: usize = MAX_PLY + 1;
 /// within the bounds of the constants; 16 bits hold 31 and keep the table small.)
 static SPARE: [[[AtomicI16; 64]; 64]; 2] = [const { [const { [const { AtomicI16::new(0) }; 64] }; 64] }; 2];
 
+/// Sums for the reading: [n, sum, sum of sizes, sum of squares] of a fact.
+pub static RC: [[std::sync::atomic::AtomicI64; 4]; 24] = [const { [const { std::sync::atomic::AtomicI64::new(0) }; 4] }; 24];
+#[inline(always)]
+pub fn rc(i: usize, v: i32) {
+    if cfg!(feature = "tune") {
+        let v = v as i64;
+        for (c, x) in RC[i].iter().zip([1, v, v.abs(), v * v]) { c.fetch_add(x, Relaxed); }
+    }
+}
+pub fn rc_print() {
+    if cfg!(feature = "tune") {
+        for (i, c) in RC.iter().enumerate() {
+            let [n, s, a, q] = [0, 1, 2, 3].map(|k| c[k].load(Relaxed) as f64);
+            if n > 0.0 { println!("info string rc {i} n {n} mean {:.4} size {:.4} root {:.4}", s / n, a / n, (q / n).sqrt()); }
+        }
+    }
+}
+
+static RC_AID: AtomicBool = AtomicBool::new(false);
+
 /// Fill the reduction table. Must run once at startup, and again whenever
 /// a tuning parameter changes.
 pub fn init_tables() {
+    RC_AID.store(std::env::var("RC_AID").is_ok(), Relaxed);
     let shape = if x_effort() != 0 {
         [(eff_noisy_base(), eff_noisy_div()), (eff_quiet_base(), eff_quiet_div())]
     } else {
@@ -1657,7 +1678,7 @@ impl Worker {
     /// nothing.
     #[inline(always)]
     fn aid(&self, by: i32) -> i32 {
-        if self.id != 0 { by } else { 0 }
+        if self.id != 0 || RC_AID.load(Relaxed) { by } else { 0 }
     }
 
     /// Slots of the correction tables for `pos`, the position at `ply`.
@@ -2436,6 +2457,7 @@ impl Worker {
         };
         let correction = if in_check { 0 } else { self.correction(pos, ply) };
         let doubt = correction.abs();
+        if !in_check && !testing { rc(0, doubt); rc(1, correction); rc(2, correction - 0); }
         // What the tables learn from is the node's own evaluation.
         let own_eval = if in_check {
             NO_SCORE
@@ -2456,6 +2478,7 @@ impl Worker {
             let before = if two != NO_SCORE { two } else { self.stack[s - 4].static_eval };
             if before == NO_SCORE { 1 } else { own_eval - before }
         };
+        if !in_check && !testing { rc(3, swing); rc(4, trend); if previous.spared != 0 { rc(5, previous.spared); rc(6, (previous.spared >= 2933) as i32); rc(7, (previous.spared >= 1950) as i32); } }
         let improving = trend > 0;
         let slope = trend.clamp(-128, 128);
         let eval = if in_check { -INF } else { self.estimate(own_eval, entry) };
@@ -2727,7 +2750,7 @@ impl Worker {
             }
             if short > 0 {
                 // Alone: extend, more the further the others fell short.
-                gap = short;
+                gap = short; rc(8, gap);
                 let mut slack = if pv_node { either(x_test(), se_pv(), m_se_pv()) } else { 0 };
                 let (mut second, mut third) = (se_second(), se_third());
                 if x_test() == 0 {
@@ -2875,6 +2898,8 @@ impl Worker {
             } else {
                 hist_entry(&self.hist.capt, capt_index(pos, at.danger.by_any, mv))
             };
+            if quiet && prunable { rc(10, hist); }
+            if !quiet && prunable { rc(13, hist); }
             if quiet && prunable {
                 // Captures searched before do not use up the count of the quiets:
                 // they say nothing about how good the quiets are. (RubiChess,
@@ -2942,6 +2967,7 @@ impl Worker {
                 // The depth the move would get, in 1/1024 ply.
                 let (share, marks) = if x_effort() != 0 { (prune_node(), prune_mark()) } else { (m_prune_node(), m_prune_mark()) };
                 let reach = (depth * PLY - own - (node * share + mark * marks) / 1024).max(0);
+                rc(12, reach);
                 let checks = at.danger.gives_check(pt, mv.to());
                 let near = reach <= m_prune_depth() * PLY;
                 let hopes = !in_check && !checks && alpha < MATE_IN_MAX;
@@ -2958,6 +2984,7 @@ impl Worker {
                                 + m_fut_men() * men(pos) / 8
                                 <= alpha
                         };
+                    rc(16, in_vain as i32);
                     if in_vain {
                         // The moves still to come have less history,
                         // unless this one was put before them for
@@ -2975,6 +3002,7 @@ impl Worker {
                                 - (m_hist_spare() - self.aid(aid_history()))
                                 - m_promise_spare() * fell_short(m_promise)
                     };
+                    rc(11, too_bad as i32);
                     if too_bad {
                         continue;
                     }
@@ -3165,6 +3193,7 @@ impl Worker {
                 }
                 let look = (new_depth * PLY - spared).clamp(PLY, new_depth.max(1) * PLY + most) + (all_more + first_more) * pv_node as i32;
                 let d = plies(look).max(1);
+                rc(17, new_depth - d); rc(9, node);
                 self.stack[s].spared = new_depth * PLY - look;
                 score = -self.search(&next, -alpha - 1, -alpha, d, ply + 1, true);
                 self.stack[s].spared = 0;
@@ -3191,6 +3220,7 @@ impl Worker {
             } else if !pv_node || seen > 1 {
                 // The more the evaluation lies above beta, the less will show it.
                 // (Like idea: Feldmann's chess program Zugzwang, Stockfish, Viridithas.)
+                if mv != tt_move { rc(14, spared); rc(15, (spared > 3211) as i32); }
                 let well_ahead = cut_node && !pv_node && !testing && !in_check;
                 let mut d = new_depth;
                 if x_look() != 0 {
