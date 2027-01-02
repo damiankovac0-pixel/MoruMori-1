@@ -133,7 +133,7 @@ fn plies(effort: i32) -> i32 {
 fn leaning(depth: i32, hash: u64) -> i32 {
     if (depth ^ (hash >> 40) as i32) & 1 == 0 { 100 + LEAN } else { 100 - LEAN }
 }
-const LEAN: i32 = 10;
+const LEAN: i32 = 25;
 
 /// A margin of any sign, more careful (greater) or bolder by that.
 #[inline(always)]
