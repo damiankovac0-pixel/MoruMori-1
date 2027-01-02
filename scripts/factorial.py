@@ -173,8 +173,10 @@ class Pairs(spsa.Tuner):
             k = self.claimed
             self.claimed += 1
         rng = random.Random(f"{self.args.seed}:{k}")
-        plus, minus = zip(*((0, 0) if n in self.args.out else rng.choice(((1, 0), (0, 1))) if rng.random() < self.args.flip
-                            else (int(n in self.args.on),) * 2 for n in self.names))
+        sides = [(0, 0) if n in self.args.out else rng.choice(((1, 0), (0, 1))) if rng.random() < self.args.flip
+                 else (int(n in self.args.on),) * 2 for n in self.names]
+        # An engine may have no switch f_* at all, only bundles.
+        plus, minus = zip(*sides) if sides else ((), ())
         point = {"k": k, "opening": rng.randrange(self.book_lines) + 1,
                  "plus": dict(zip(self.names, plus)), "minus": dict(zip(self.names, minus)),
                  "bits": ["".join(map(str, bits)) for bits in (plus, minus)]}
