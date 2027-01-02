@@ -2166,7 +2166,7 @@ impl Worker {
     /// zero: the hash move stands alone) and the score they reached. The
     /// node's own counters are left as they were.
     #[allow(clippy::too_many_arguments)]
-    fn singular(&mut self, pos: &Position, e: &TTEntry, beta: i32, depth: i32, ply: usize, cut_node: bool, pv_node: bool) -> (i32, i32) {
+    fn singular(&mut self, pos: &Position, at: &Lookup, e: &TTEntry, beta: i32, depth: i32, ply: usize, cut_node: bool, pv_node: bool) -> (i32, i32) {
         let s = ply + SS;
         let former = self.stack[s].former_pv && !pv_node;
         let trust = (e.depth - depth).clamp(-3, 3);
@@ -2181,7 +2181,8 @@ impl Worker {
         let owed = self.borrowed;
         let kept = (self.stack[s], self.stack[s + 1]);
         self.stack[s].excluded = e.mv;
-        let score = self.search(pos, bar - 1, bar, look, ply, cut_node);
+        // (The same position at the same ply: what was looked up for it still holds.)
+        let score = self.search_on(pos, bar - 1, bar, look, ply, cut_node, Some(at));
         (self.stack[s], self.stack[s + 1]) = kept;
         self.tell(pos, e.mv, bar, self.honest(look, owed), score);
         (bar - score, score)
@@ -2282,10 +2283,10 @@ impl Worker {
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     fn search(&mut self, pos: &Position, alpha: i32, beta: i32, depth: i32, ply: usize, cut_node: bool) -> i32 {
-        if depth <= 0 { self.qsearch(pos, alpha, beta, ply) } else { self.search_on(pos, alpha, beta, depth, ply, cut_node) }
+        if depth <= 0 { self.qsearch(pos, alpha, beta, ply) } else { self.search_on(pos, alpha, beta, depth, ply, cut_node, None) }
     }
 
-    /// `search` with a depth above zero.
+    /// `search` with a depth above zero, and what is `lent` to a test of the hash move.
     #[allow(clippy::too_many_arguments)]
     fn search_on(
         &mut self,
@@ -2295,6 +2296,7 @@ impl Worker {
         mut depth: i32,
         ply: usize,
         cut_node: bool,
+        lent: Option<&Lookup>,
     ) -> i32 {
         self.pv_len[ply] = 0;
         self.nodes += 1;
@@ -2507,7 +2509,7 @@ impl Worker {
         // What the opponent would do if we passed.
         let mut threat = Move::NONE;
         let mut room = MaybeUninit::uninit();
-        let mut at = None;
+        let mut at = lent;
         if !pv_node && !in_check && !testing {
             // Null move: if passing still beats beta, the position is too good.
             if depth >= 3
@@ -2661,7 +2663,12 @@ impl Worker {
         let mut gap = 0;
         if test_hash {
             let e = entry.unwrap();
-            let (short, score) = self.singular(pos, &e, beta, depth, ply, cut_node, pv_node);
+            let here = match at {
+                Some(at) => at,
+                None => self.lookup(pos, ply, &mut room),
+            };
+            at = Some(here);
+            let (short, score) = self.singular(pos, here, &e, beta, depth, ply, cut_node, pv_node);
             if self.stopped {
                 return 0;
             }
