@@ -117,7 +117,7 @@ jobs:
           [[ $MINUTES =~ ^[1-9][0-9]*$ && $MINUTES -le 340 ]] || { echo "minutes must be 1..340"; exit 1; }
           [[ $EXCLUDE =~ ^[a-z0-9_\ ]*$ ]] || { echo "exclude: names of constants only"; exit 1; }
           [[ -z $FLIP || $FLIP =~ ^(1|0?\.[0-9]+)$ ]] || { echo "flip must be above 0 and at most 1"; exit 1; }
-          [[ -z $FLIP || $SWITCHES =~ ^((--on|--out-of-play)\ [a-z0-9_,]+\ ?|--threads\ [1-9][0-9]*\ ?|--bundle-flip\ (1|0?\.[0-9]+)\ ?|--real-clock\ ?|--every-cpu\ ?)*$ ]] || { echo "switches: --real-clock, --every-cpu, --threads N, --bundle-flip Q, --on or --out-of-play and names"; exit 1; }
+          [[ -z $FLIP || $SWITCHES =~ ^((--on|--out-of-play)\ [a-z0-9_,]+\ ?|--threads\ [1-9][0-9]*\ ?|--bundle-flip\ (1|0?\.[0-9]+)\ ?|--fight\ [a-z0-9_]+:[a-z0-9_]+(,[a-z0-9_]+:[a-z0-9_]+)*\ ?|--real-clock\ ?|--every-cpu\ ?)*$ ]] || { echo "switches: --real-clock, --every-cpu, --threads N, --bundle-flip Q, --fight ONE:TWO,..., --on or --out-of-play and names"; exit 1; }
           bundle='[a-z][a-z0-9_]*:[A-Za-z0-9_]+=[A-Za-z0-9._/:#%+-]+(,[A-Za-z0-9_]+=[A-Za-z0-9._/:#%+-]+)*'
           [[ -z $BUNDLES || $BUNDLES =~ ^$bundle(\ $bundle)*$ ]] || { echo "bundles: NAME:OPTION=VALUE,... with one space between"; exit 1; }
           [[ -n $FLIP || $SWITCHES =~ ^(--threads\ [1-9][0-9]*\ ?)?(--only(\ [a-z0-9_]+)+\ ?)?$ ]] || { echo "switches of a tune: --threads N, then --only and names"; exit 1; }

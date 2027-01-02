@@ -3,7 +3,7 @@
 
   scripts/factorial.py run --engine target/tune/release/MoruMori-1 --out data/f.jsonl [--tc 5+0.05]
       [--node-time 4000 | --real-clock [--every-cpu]] [--threads 4] [--flip 0.75] [--on f_a,f_b] [--out-of-play f_c] [--cpus 0-3] [--seed 1] [--pairs N]
-      [--bundle NAME:OPTION=VALUE,... ...] [--files DIR] [--bundle-flip 1]
+      [--bundle NAME:OPTION=VALUE,... ...] [--files DIR] [--bundle-flip 1] [--fight ONE:TWO,...]
   scripts/factorial.py fetch --files DIR NAME:OPTION=VALUE,... ...
   scripts/factorial.py analyse RUN_ID|FILE ... [--least 0] [--without f_a,f_b] [--exam FILE] [--silences f_c:f_d,f_e] [--plan next.json]
   scripts/factorial.py simulate [--switches 45] [--pairs 27500] [--sd 3] [--mean 0] [--between 0.5] [--flip 0.75]
@@ -153,9 +153,16 @@ class Pairs(spsa.Tuner):
         """Each bundle to one side, or with 1 - --bundle-flip to both or neither. Its draws are its own."""
         rng = random.Random(f"{self.args.seed}:{point['k']}:bundles")
         rates = [self.args.node_time] * 2
-        for bundle in self.args.bundles.values():
+        # Of two that are named as a fight one is the same on both sides in half of the pairs, or nothing tells
+        # what they do to each other.
+        fights = self.args.fights
+        alike = {rng.choice(two) for two in fights if rng.random() < 0.5}
+        for name, bundle in self.args.bundles.items():
             first = rng.randrange(2)
-            has = (first, 1 - first if rng.random() < self.args.bundle_flip else first)
+            differs = rng.random() < self.args.bundle_flip
+            if any(name in two for two in fights):
+                differs = name not in alike
+            has = (first, 1 - first if differs else first)
             for i, side in enumerate(("plus", "minus")):
                 point["bits"][i] += str(has[i])
                 point[side].update(bundle["play" if has[i] else "away"])
@@ -310,8 +317,8 @@ def bundles_of(a, engine, names, dealt):
             play[option], *other = map(int, value.split("/"))
             told[option] = value if other else play[option]
             away |= {option: v for v in other}
-        if away and (name == BOTH or a.bundle_flip < 1):
-            sys.exit(f"{name}: a side with one value needs a side with the other: not in {BOTH}, and no --bundle-flip")
+        if away and (name == BOTH or a.bundle_flip < 1 or name in itertools.chain(*a.fights)):
+            sys.exit(f"{name}: a side with one value needs a side with the other: not in {BOTH} or a --fight, and no --bundle-flip")
         nodes, odd = bench_with(engine, base | play)
         if away:
             others, more = bench_with(engine, base | away)
@@ -336,7 +343,11 @@ def run(a):
     on, out_of_play = ([n for n in text.split(",") if n] for text in (a.on, a.out_of_play))
     if not set(on + out_of_play) <= set(names):
         sys.exit(f"no such switches: {sorted(set(on + out_of_play) - set(names))}")
+    a.fights = [tuple(two.split(":")) for two in a.fight.split(",") if two]
     bundles = bundles_of(a, engine, names, set(names) - set(out_of_play))
+    fighting = list(itertools.chain(*a.fights))
+    if any(len(two) != 2 for two in a.fights) or len(set(fighting)) < len(fighting) or not set(fighting) <= set(bundles) - {BOTH}:
+        sys.exit(f"--fight {a.fight}: names of bundles as ONE:TWO,THREE:FOUR, each in one fight only")
     both = bundles.pop(BOTH, {})
     a.node_time = round(a.node_time * both.get("speed", 1))
     if a.every_cpu and not a.real_clock:
@@ -353,7 +364,7 @@ def run(a):
     args = argparse.Namespace(pairs=1, limit=a.pairs, tc=a.tc, timemargin=100 if a.real_clock else 120000, hash=a.hash, nodes=None, nice=a.nice,
                               seed=a.seed, flip=a.flip, on=set(on), out=set(out_of_play), pgn=a.out,
                               fixed={"NodeTime": str(a.node_time), "Threads": str(a.threads), **both.get("play", {})},
-                              bundles=bundles, bundle_flip=a.bundle_flip, node_time=a.node_time)
+                              bundles=bundles, bundle_flip=a.bundle_flip, fights=a.fights, node_time=a.node_time)
     if bundles and a.node_time:
         del args.fixed["NodeTime"]  # each side has its own
     cpus = spsa.parse_cpus(a.cpus)
@@ -368,7 +379,7 @@ def run(a):
     if both:
         head["both"] = {k: v for k, v in both.items() if k not in ("play", "away")}
     if bundles:
-        head |= dict(bundle_flip=a.bundle_flip, bundles={name: {k: v for k, v in b.items() if k not in ("play", "away")} for name, b in bundles.items()})
+        head |= dict(bundle_flip=a.bundle_flip, fights=a.fights, bundles={name: {k: v for k, v in b.items() if k not in ("play", "away")} for name, b in bundles.items()})
     out.write(json.dumps(head) + "\n")
     out.flush()
     print(f"{len(names) - len(out_of_play)} switches around {len(on)} that are on, {a.tc} "
@@ -955,6 +966,8 @@ def main():
     r.add_argument("--out-of-play", default="", help="switches that stay off")
     r.add_argument("--bundle", action="append", default=[], metavar="NAME:OPTION=VALUE,...", help="options dealt together as one more switch (see above)")
     r.add_argument("--bundle-flip", type=float, default=1.0, help="chance that a bundle differs between the sides; else both have it or neither")
+    r.add_argument("--fight", default="", metavar="ONE:TWO,...", help="bundles that may fight each other: in half of the pairs only one of the two differs, "
+                   "or what they do to each other would be the same on both sides and cancel; whatever --bundle-flip says")
     r.add_argument("--files", default="data/bundles", help="folder for the files of bundles given by URL")
     r.add_argument("--hash", type=int, default=16)
     r.add_argument("--seed", default="1", help="settings and openings")
