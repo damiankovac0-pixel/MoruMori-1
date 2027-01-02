@@ -1,0 +1,63 @@
+# Builds, tests and benches the commits named in proof/order.txt, each on a
+# machine of its own. A push to bench/proof starts it. A line: a full commit
+# hash, then what to do: plain, tune, slow (the long perft) or bench alone.
+name: Proof
+on:
+  push:
+    branches: [bench/proof]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      lines: ${{ steps.read.outputs.lines }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - id: read
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import json, re
+          jobs = []
+          for line in open('proof/order.txt'):
+              words = line.split('#')[0].split()
+              if not words:
+                  continue
+              assert re.fullmatch('[0-9a-f]{40}', words[0]), line
+              for kind in words[1:] or ['plain', 'tune']:
+                  assert kind in ('plain', 'tune', 'slow', 'bench'), line
+                  jobs.append({'hash': words[0], 'kind': kind})
+          print('lines=' + json.dumps(jobs))
+          PY
+  prove:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJson(needs.plan.outputs.lines) }}
+    name: ${{ matrix.job.kind }} ${{ matrix.job.hash }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HASH: ${{ matrix.job.hash }}
+      KIND: ${{ matrix.job.kind }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, ref: '${{ matrix.job.hash }}' }
+      - name: Prove
+        shell: bash
+        run: |
+          set -o pipefail
+          extra=(); [[ $KIND == tune ]] && extra=(--features tune)
+          tests=none; good=0
+          if [[ $KIND != bench ]]; then
+            last=(); [[ $KIND == slow ]] && last=(-- --ignored)
+            cargo test --release --locked "${extra[@]}" "${last[@]}" 2>&1 | tee test.log || good=1
+            tests=$(grep -oE '[0-9]+ passed; [0-9]+ failed' test.log | awk '{p+=$1; f+=$3} END {print p " passed " f " failed"}')
+            grep -E '^test .*FAILED|panicked at' test.log | head -20 || true
+          fi
+          cargo build --release --locked "${extra[@]}" 2>&1 | tail -1
+          bench=$(target/release/MoruMori-1 bench 2>&1 | tail -1)
+          echo "PROOF $HASH $KIND | bench $bench | tests $tests"
+          exit $good
