@@ -1209,13 +1209,14 @@ impl Position {
         }
         let owed = at_stake - ahead;
         let after = self.occ() & !gone | bit(to);
+        let late = crate::turns::on(crate::turns::PINS);
         // On the last rank a pawn that takes back wins more than the piece.
         if bit(to) & (RANK_1 | RANK_8) != 0 && at_stake != 0 && self.pieces[PAWN] & (RANK_2 | RANK_7) != 0 {
-            return self.outlasts_exchange::<true>(to, after, owed);
+            return if late { self.outlasts_exchange::<true, true>(to, after, owed) } else { self.outlasts_exchange::<true, false>(to, after, owed) };
         }
         // Enough even if the piece is lost for nothing. A king stakes nothing
         // and always ends here, castling too.
-        owed <= 0 || self.outlasts_exchange::<false>(to, after, owed)
+        owed <= 0 || if late { self.outlasts_exchange::<false, true>(to, after, owed) } else { self.outlasts_exchange::<false, false>(to, after, owed) }
     }
 
     /// Whether the mover, with a piece on `to` and enough won, still has enough
@@ -1231,7 +1232,7 @@ impl Position {
     /// captures bad, and bad ones good. With `LAST` the square is on the last rank
     /// of a side, where its pawns become queens.
     #[inline(never)]
-    fn outlasts_exchange<const LAST: bool>(&self, to: usize, mut occ: u64, mut owed: i32) -> bool {
+    fn outlasts_exchange<const LAST: bool, const LATE: bool>(&self, to: usize, mut occ: u64, mut owed: i32) -> bool {
         let [ours, theirs] = [self.colors[self.stm], self.colors[self.stm ^ 1]];
         // All that could take if no line were shut: nobody else ever will.
         let ring = self.attackers_to(to, 0);
@@ -1241,8 +1242,8 @@ impl Position {
         let steps = self.pieces[PAWN] | self.pieces[KNIGHT] | self.pieces[KING];
         let near = |occ: u64| ring & occ & (steps | queen_attacks(to, occ));
         // Who is pinned matters only once somebody stands ready to take.
-        let mut ready = near(occ) & theirs;
-        if ready == 0 {
+        let mut ready = if LATE { near(occ) & theirs } else { 0 };
+        if LATE && ready == 0 {
             return true;
         }
         let able = !self.held_back(to, occ);
@@ -1251,7 +1252,7 @@ impl Position {
         const GAIN: i32 = SEE_VALUE[QUEEN] - SEE_VALUE[PAWN];
         let promote = if LAST { ring & self.pieces[PAWN] & able } else { 0 };
         while owed > 0 || promote & occ & theirs != 0 && owed > -GAIN {
-            let foes = ready & able;
+            let foes = if LATE { ready & able } else { near(occ) & theirs & able };
             if foes == 0 {
                 return true;
             }
@@ -1279,7 +1280,9 @@ impl Position {
                 return near(occ) & theirs == 0;
             }
             owed += SEE_VALUE[avenger] - SEE_VALUE[taker];
-            ready = near(occ) & theirs;
+            if LATE {
+                ready = near(occ) & theirs;
+            }
         }
         true
     }

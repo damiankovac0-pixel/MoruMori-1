@@ -1,0 +1,57 @@
+# Throwaway: forms of one tree against each other, by turns of 1,024 nodes in one program (src/turns.rs), on GitHub's runners.
+# turns/run.txt: RUNNERS MINUTES NODES_A_MOVE.
+name: forms by turns
+on:
+  push:
+    branches: ["bench/three-exact"]
+permissions:
+  contents: read
+env:
+  LAYOUTS: 6    # orders of the functions a runner and kind of build; no two runners have the same
+  BENCH: 1417921
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.p.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: p
+        run: echo "shards=$(python3 -c 'print(list(range(int(open("turns/run.txt").read().split()[0]))))')" >> "$GITHUB_OUTPUT"
+  turns:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: |
+          command -v ld.lld || { l=$(ls /usr/bin/ld.lld-* 2>/dev/null | sort -V | tail -1); if [[ $l ]]; then sudo ln -s "$l" /usr/local/bin/ld.lld; else sudo apt-get -q update && sudo apt-get -qy install lld; fi; }
+          lscpu | grep "Model name"; free -m; cat /sys/kernel/mm/transparent_hugepage/enabled
+          bash turns/build.sh $(( ${{ matrix.shard }} * LAYOUTS )) "$LAYOUTS" "$BENCH" "${{ matrix.shard }}"
+      - name: Turns
+        run: |
+          read -r shards minutes nodes < turns/run.txt
+          python3 turns/turns.py scripts/speed_games.txt ${{ matrix.shard }} "$nodes" "$minutes" "$(nproc)" > turns-${{ matrix.shard }}.jsonl
+          python3 turns/read.py turns-*.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: turns-${{ matrix.shard }}
+          path: turns-*.jsonl
+  read:
+    needs: turns
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: turns-*
+          merge-multiple: true
+          path: all
+      - run: python3 turns/read.py all/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1738,6 +1738,9 @@ impl Worker {
     }
 
     fn check_stop(&mut self) {
+        if self.nodes % CHECK_NODES == 0 && let Some(turns) = &mut *crate::turns::TURNS.lock().unwrap() {
+            crate::turns::FORM.store(turns.next(), Relaxed);
+        }
         self.sh.nodes[self.id].store(self.nodes, Relaxed);
         #[cfg(single)]
         crate::single::hear(&self.sh);
@@ -2074,7 +2077,7 @@ impl Worker {
         loop {
             // A hopeless capture only lifts `best`, and not if it promises less.
             if !in_check {
-                picker.idle = best - futility;
+                picker.idle = if crate::turns::on(crate::turns::IDLE) { best - futility } else { -1 };
             }
             let Some(mv) = picker.next(pos, self, at).or_else(|| self.late_check(pos, ply, futility > alpha, &mut asked)) else { break };
             if !pos.is_legal(mv) {
@@ -2166,7 +2169,7 @@ impl Worker {
     /// zero: the hash move stands alone) and the score they reached. The
     /// node's own counters are left as they were.
     #[allow(clippy::too_many_arguments)]
-    fn singular(&mut self, pos: &Position, at: &Lookup, e: &TTEntry, beta: i32, depth: i32, ply: usize, cut_node: bool, pv_node: bool) -> (i32, i32) {
+    fn singular(&mut self, pos: &Position, at: Option<&Lookup>, e: &TTEntry, beta: i32, depth: i32, ply: usize, cut_node: bool, pv_node: bool) -> (i32, i32) {
         let s = ply + SS;
         let former = self.stack[s].former_pv && !pv_node;
         let trust = (e.depth - depth).clamp(-3, 3);
@@ -2182,7 +2185,7 @@ impl Worker {
         let kept = (self.stack[s], self.stack[s + 1]);
         self.stack[s].excluded = e.mv;
         // (The same position at the same ply: what was looked up for it still holds.)
-        let score = self.search_on(pos, bar - 1, bar, look, ply, cut_node, Some(at));
+        let score = self.search_on(pos, bar - 1, bar, look, ply, cut_node, at);
         (self.stack[s], self.stack[s + 1]) = kept;
         self.tell(pos, e.mv, bar, self.honest(look, owed), score);
         (bar - score, score)
@@ -2663,12 +2666,11 @@ impl Worker {
         let mut gap = 0;
         if test_hash {
             let e = entry.unwrap();
-            let here = match at {
-                Some(at) => at,
-                None => self.lookup(pos, ply, &mut room),
-            };
-            at = Some(here);
-            let (short, score) = self.singular(pos, here, &e, beta, depth, ply, cut_node, pv_node);
+            let lends = crate::turns::on(crate::turns::LENT);
+            if lends && at.is_none() {
+                at = Some(self.lookup(pos, ply, &mut room));
+            }
+            let (short, score) = self.singular(pos, if lends { at } else { None }, &e, beta, depth, ply, cut_node, pv_node);
             if self.stopped {
                 return 0;
             }
@@ -3334,6 +3336,7 @@ impl Worker {
         self.start = limits.start.unwrap_or_else(Instant::now);
         self.node_time = limits.node_time;
         self.nodes = 0;
+        crate::turns::FORM.store(crate::turns::TURNS.lock().unwrap().as_mut().map_or(!0, |turns| turns.begin()), Relaxed);
         self.stopped = false;
         self.stack = [EMPTY_STACK; MAX_PLY + SS + 4];
         self.hist.low.fill(0);
