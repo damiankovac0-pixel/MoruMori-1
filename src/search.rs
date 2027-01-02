@@ -120,6 +120,27 @@ fn plies(effort: i32) -> i32 {
     (effort + 512) >> 10
 }
 
+/// A rule that asks fixed facts alone makes the same mistake in every iteration. So its
+/// margin leans: a node that gives a move or itself up too early at one depth is careful
+/// at the next, a ply deeper, and what it finds then stays in the hash table.
+/// Percent of the margin with `depth` plies to go: above 100 is careful.
+///
+/// Which depth is the careful one goes by a bit of the position. So at every depth half
+/// of the nodes lean each way, and no iteration is bolder than another. And the same
+/// position with the same depth left is always judged alike, whatever iteration asks: an
+/// entry of the hash table is as good as it was, and needs no mark of who wrote it.
+#[inline(always)]
+fn leaning(depth: i32, hash: u64) -> i32 {
+    if (depth ^ (hash >> 40) as i32) & 1 == 0 { 100 + LEAN } else { 100 - LEAN }
+}
+const LEAN: i32 = 10;
+
+/// A margin of any sign, more careful (greater) or bolder by that.
+#[inline(always)]
+fn lean_on(margin: i32, percent: i32) -> i32 {
+    margin + margin.abs() * (percent - 100) / 100
+}
+
 // Middles of the facts that tilt a decision, near their averages where the
 // decision is taken, counted in searches of 400,000 nodes a move: a weight
 // then moves it one way at some nodes and the other way at the rest.
@@ -2459,6 +2480,9 @@ impl Worker {
                     - rfp_trend() * (slope - RISE) / 128
                     + rfp_men() * men(pos) * depth / 64
                     - rfp_place() * place(previous.number) / 8;
+                // (The null move and ProbCut do not lean: they ask a search, and that one is
+                // another in the next iteration.)
+                let margin = lean_on(margin, leaning(depth, pos.hash));
                 // Up to two pieces of ours under attack by cheaper ones move the
                 // margin; they are only looked for where that decides.
                 let beats = |more: i32| eval - beta >= (margin + more).max(depth * 4);
@@ -2724,6 +2748,9 @@ impl Worker {
         // (Quanticade and Reckless have this idea too.)
         let few = few * lmp_few() / 128;
         let few = few * (128 + lmp_trend() * slope / 128) / 128;
+        // (`depth` stays as it is from here on.)
+        let leans = leaning(depth, pos.hash);
+        let few = (few * leans + 50) / 100;
         // Up to three plies from the leaves the count does not leave out a quiet of good
         // history where the evaluation is above alpha, the table has no move and
         // nothing cheaper attacks a piece of ours. By our counts such a look gives 8.0 +/- 0.7
@@ -2832,9 +2859,10 @@ impl Worker {
                 let near = reach <= prune_depth() * PLY;
                 if quiet {
                     if !in_check && !checks && near && alpha < MATE_IN_MAX {
-                        let hope = static_eval + fut_base() - self.aid(aid_futility()) + fut_mult() * reach / PLY + fut_doubt() * doubt / 64
+                        let room = fut_base() - self.aid(aid_futility()) + fut_mult() * reach / PLY + fut_doubt() * doubt / 64
                             + fut_trend() * slope / 128
                             + fut_men() * men(pos) / 8;
+                        let hope = static_eval + lean_on(room, leans);
                         if hope <= alpha {
                             // The moves still to come have less history,
                             // unless this one was put before them for
@@ -2845,7 +2873,8 @@ impl Worker {
                             continue;
                         }
                     }
-                    if near && hist < -hist_prune() * (reach / 64) / (PLY / 64) - (hist_spare() - self.aid(aid_history())) - promise_spare() * unseen {
+                    let excused = hist_prune() * (reach / 64) / (PLY / 64) + hist_spare() - self.aid(aid_history()) + promise_spare() * unseen;
+                    if near && hist < -lean_on(excused, leans) {
                         continue;
                     }
                     // With at most four plies to go a quiet that leaves a piece hanging for
@@ -2867,18 +2896,20 @@ impl Worker {
                     if at.danger.threatened >> mv.from() & 1 != 0 {
                         loss += see_hung();
                     }
+                    loss = lean_on(loss, leans);
                     if near && !pos.see_ge(mv, -loss) {
                         continue;
                     }
                 } else {
                     // A capture that cannot come near alpha even if it wins the piece.
                     if !in_check && !checks && near && !mv.is_promo() && alpha < MATE_IN_MAX {
-                        let hope = static_eval + cfut_base() + cfut_mult() * reach / PLY + SEE_VALUE[victim(pos, mv)] + hist / 8;
+                        let room = lean_on(cfut_base() + cfut_mult() * reach / PLY, leans);
+                        let hope = static_eval + room + SEE_VALUE[victim(pos, mv)] + hist / 8;
                         if hope <= alpha {
                             continue;
                         }
                     }
-                    if near && !pos.see_ge(mv, -see_noisy() * depth * risk / 128 - hist * see_hist() / 1024) {
+                    if near && !pos.see_ge(mv, -lean_on(see_noisy() * depth * risk / 128, leans) - hist * see_hist() / 1024) {
                         continue;
                     }
                 }
@@ -3816,6 +3847,23 @@ mod thread_tests {
 #[cfg(all(test, target_feature = "avx2"))]
 mod tests {
     use super::*;
+
+    /// What one visit leaves out too early, the next one, a ply deeper, asks more
+    /// carefully, and as much so; and every depth has as many nodes of either kind.
+    #[test]
+    fn a_margin_leans_to_either_side_in_turn() {
+        let (mut careful, mut hash) = (0, 1u64);
+        for _ in 0..4096 {
+            hash = hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0xD1B5);
+            for depth in 1..40 {
+                assert_eq!(leaning(depth, hash) + leaning(depth + 1, hash), 200);
+                assert_eq!(leaning(depth, hash), leaning(depth + 2, hash));
+            }
+            careful += (leaning(7, hash) > 100) as i32;
+        }
+        assert!((1900..=2200).contains(&careful), "{careful}");
+        assert_eq!((lean_on(200, 110), lean_on(-200, 110), lean_on(-200, 90)), (220, -180, -220));
+    }
 
     /// Eight at a time or one by one, a quiet move gets the same key.
     #[test]
