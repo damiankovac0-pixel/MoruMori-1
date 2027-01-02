@@ -1240,13 +1240,18 @@ impl Position {
         }
         let steps = self.pieces[PAWN] | self.pieces[KNIGHT] | self.pieces[KING];
         let near = |occ: u64| ring & occ & (steps | queen_attacks(to, occ));
+        // Who is pinned matters only once somebody stands ready to take.
+        let mut ready = near(occ) & theirs;
+        if ready == 0 {
+            return true;
+        }
         let able = !self.held_back(to, occ);
         // A promotion gains a queen less a pawn only if it ends the exchange.
         // If the queen is taken, the pawn's price in `owed` is right again.
         const GAIN: i32 = SEE_VALUE[QUEEN] - SEE_VALUE[PAWN];
         let promote = if LAST { ring & self.pieces[PAWN] & able } else { 0 };
         while owed > 0 || promote & occ & theirs != 0 && owed > -GAIN {
-            let foes = near(occ) & theirs & able;
+            let foes = ready & able;
             if foes == 0 {
                 return true;
             }
@@ -1274,6 +1279,7 @@ impl Position {
                 return near(occ) & theirs == 0;
             }
             owed += SEE_VALUE[avenger] - SEE_VALUE[taker];
+            ready = near(occ) & theirs;
         }
         true
     }
