@@ -3001,6 +3001,9 @@ impl Worker {
                     + eff_pv_after() * pv_node as i32
                     + eff_pv_first() * (pv_node && seen <= 5) as i32;
                 let d = plies(look).max(1);
+                // A question, not for main: what do two plies less cost, from six plies on and
+                // behind the third move?
+                let d = if depth >= 6 && seen > 3 { (d - 2).max(1) } else { d };
                 self.stack[s].spared = new_depth * PLY - look;
                 score = -self.search(&next, -alpha - 1, -alpha, d, ply + 1, true);
                 self.stack[s].spared = 0;
