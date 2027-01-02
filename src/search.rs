@@ -95,9 +95,13 @@ const PV_W: usize = MAX_PLY + 1;
 /// within the bounds of the constants; 16 bits hold 31 and keep the table small.)
 static SPARE: [[[AtomicI16; 64]; 64]; 2] = [const { [const { [const { AtomicI16::new(0) }; 64] }; 64] }; 2];
 
+/// The first thread searches as a helper does (counts only).
+static RC_AID: AtomicBool = AtomicBool::new(false);
+
 /// Fill the reduction table. Must run once at startup, and again whenever
 /// a tuning parameter changes.
 pub fn init_tables() {
+    RC_AID.store(std::env::var("RC_AID").is_ok(), Relaxed);
     let shape = if x_effort() != 0 {
         [(eff_noisy_base(), eff_noisy_div()), (eff_quiet_base(), eff_quiet_div())]
     } else {
@@ -1657,7 +1661,7 @@ impl Worker {
     /// nothing.
     #[inline(always)]
     fn aid(&self, by: i32) -> i32 {
-        if self.id != 0 { by } else { 0 }
+        if self.id != 0 || RC_AID.load(Relaxed) { by } else { 0 }
     }
 
     /// Slots of the correction tables for `pos`, the position at `ply`.

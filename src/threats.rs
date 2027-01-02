@@ -1434,7 +1434,7 @@ pub(crate) mod tests {
                         captures += first.is_capture() as usize;
                         kings += (type_of(middle.piece_on(mv.from())) == KING) as usize;
                         most = most.max(both.n);
-                        spared += d.n + second.n - both.n;
+                        spared = (spared + d.n + second.n).wrapping_sub(both.n);
                     }
                 });
             }
