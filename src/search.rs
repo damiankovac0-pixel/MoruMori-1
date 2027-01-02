@@ -865,6 +865,12 @@ fn victim(pos: &Position, mv: Move) -> usize {
     }
 }
 
+/// What a capture can lift quiescence by, if it loses nothing.
+#[inline(always)]
+fn lifts(pos: &Position, mv: Move) -> i32 {
+    SEE_VALUE[victim(pos, mv)] * qs_victim() / 100
+}
+
 #[inline(always)]
 fn capt_index(pos: &Position, threats: u64, mv: Move) -> usize {
     let attacked = (threats >> mv.to() & 1) as usize;
@@ -1060,6 +1066,10 @@ struct Picker {
     /// Only captures and promotions (unless in check).
     noisy_only: bool,
     skip_quiets: bool,
+    /// Quiescence: a capture that lifts it by no more than this changes nothing,
+    /// unless it promotes or takes on the square `back`.
+    idle: i32,
+    back: u64,
     /// Our pieces that something cheaper attacks, and all their attackers.
     alarm: u64,
     /// Our pieces that the replies to the first moves took.
@@ -1087,6 +1097,8 @@ impl Picker {
             tt,
             noisy_only,
             skip_quiets: false,
+            idle: -1,
+            back: 0,
             alarm: 0,
             taken: 0,
             lifted: [0; 2],
@@ -1403,6 +1415,13 @@ impl Picker {
         self.seal();
     }
 
+    /// Quiescence would leave `m` out without a trace: then nobody has to know what
+    /// the exchange gives.
+    #[inline(always)]
+    fn takes_idly(&self, pos: &Position, m: Move) -> bool {
+        self.idle >= 0 && lifts(pos, m) <= self.idle && self.back & bit(m.to()) == 0 && !m.is_promo()
+    }
+
     fn next(&mut self, pos: &Position, w: &Worker, at: Option<&Lookup>) -> Option<Move> {
         loop {
             match self.stage {
@@ -1424,6 +1443,9 @@ impl Picker {
                     }
                     let (m, score) = self.pick_best();
                     if m == self.tt {
+                        continue;
+                    }
+                    if self.takes_idly(pos, m) {
                         continue;
                     }
                     // Likely to be searched: ask for its hash entry.
@@ -2045,10 +2067,16 @@ impl Worker {
         let mut best_move = Move::NONE;
         let mut tried = 0;
         let futility = static_eval + qs_fut() + qs_doubt() * (doubt - DOUBT) / 64 + qs_men() * men(pos) / 8;
+        if previous.is_noisy() {
+            picker.back = bit(previous.to());
+        }
         self.keys.push(pos.hash);
-        while let Some(mv) =
-            picker.next(pos, self, at).or_else(|| self.late_check(pos, ply, futility > alpha, &mut asked))
-        {
+        loop {
+            // A hopeless capture only lifts `best`, and not if it promises less.
+            if !in_check {
+                picker.idle = best - futility;
+            }
+            let Some(mv) = picker.next(pos, self, at).or_else(|| self.late_check(pos, ply, futility > alpha, &mut asked)) else { break };
             if !pos.is_legal(mv) {
                 continue;
             }
@@ -2072,7 +2100,7 @@ impl Worker {
                     // (Stockfish has this idea too.)
                     let free = mv.is_promo() || recapture;
                     if !free {
-                        let gain = futility + SEE_VALUE[victim(pos, mv)] * qs_victim() / 100;
+                        let gain = futility + lifts(pos, mv);
                         if gain <= alpha {
                             best = best.max(gain);
                             continue;
