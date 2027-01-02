@@ -13,6 +13,11 @@ use crate::uci::Engine;
 pub(crate) fn init() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        // Names of switches, for the tests of an engine of mixed parts.
+        #[cfg(feature = "tune")]
+        for name in std::env::var("MORUMORI_ON").unwrap_or_default().split_whitespace() {
+            assert!(crate::params::set(name, 1), "no switch {name}");
+        }
         attacks::init();
         assert_eq!(init_cuckoo(), 3668, "every reversible non-pawn move has a cuckoo entry");
         crate::search::init_tables();
