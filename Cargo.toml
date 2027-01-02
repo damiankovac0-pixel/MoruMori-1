@@ -13,8 +13,6 @@ default = ["helper"]
 helper = []
 # Expose search constants as UCI options for automatic tuning.
 tune = []
-# Why moves and nodes were given up (src/trace.rs), for measurements only.
-trace = []
 # The tune build with a mode that counts how much each constant changes of a search
 # (src/steps.rs, scripts/steps.py; needs a system with fork).
 steps = ["tune"]

@@ -53,6 +53,245 @@ macro_rules! params {
 }
 
 params! {
+    // ----- Parts of two searches -----
+    // At 0 each is as the search of the line of 0.3.5 has it, with the constants `m_*`; at 1
+    // as draft C has it, with those of the same name without it.
+    // The null move.
+    x_null = 0, 0, 1;
+    // Ending a node by its estimate, and how a cut is drawn towards beta.
+    x_reverse = 0, 0, 1;
+    // ProbCut.
+    x_probcut = 0, 0, 1;
+    // Plies the node itself gains or loses before its moves.
+    x_node = 0, 0, 1;
+    // The test of the hash move, and what it earns or costs.
+    x_test = 0, 0, 1;
+    // Quiets left out by their number.
+    x_count = 0, 0, 1;
+    // Quiets left out because the evaluation or their history speaks against them.
+    x_hope = 0, 0, 1;
+    // Moves left out for what an exchange loses, and captures for what they win.
+    x_loss = 0, 0, 1;
+    // How much effort a late move is spared.
+    x_effort = 0, 0, 1;
+    // The second look, and the depth of a first move.
+    x_look = 0, 0, 1;
+    // What histories learn and how they weigh.
+    x_hist = 0, 0, 1;
+    // What the evaluation is corrected by, and how it fades.
+    x_corr = 0, 0, 1;
+    // Quiescence.
+    x_quiesce = 0, 0, 1;
+    // The window at the root, the worth of a draw, the end of a dead one.
+    x_root = 0, 0, 1;
+    // Asked by nobody: what the deal reads for a switch that does nothing.
+    empty_one = 0, 0, 1;
+    empty_two = 0, 0, 1;
+
+    // ----- Constants of the parts at 0 -----
+    m_asp_score = 16000, 3000, 100000, 1500.0;
+    m_asp_grow = 73, 16, 256, 7.0;
+    m_draw_share = 14, 0, 128, 3.0;
+    m_hist_w_main = 88, 32, 256, 10.0;
+    m_hist_w_pawn = 70, 0, 256, 10.0;
+    m_hist_w_one = 134, 32, 256, 10.0;
+    m_hist_w_two = 125, 32, 256, 10.0;
+    m_hist_w_four = 93, 0, 256, 10.0;
+    m_hist_w_low = 151, 0, 512, 20.0;
+    m_hist_mult = 330, 100, 900, 25.0;
+    m_hist_sub = 180, -200, 700, 30.0;
+    m_hist_max = 2864, 1000, 5000, 160.0;
+    m_malus_mult = 505, 100, 900, 25.0;
+    m_malus_sub = 155, -200, 700, 30.0;
+    m_malus_max = 2033, 800, 5000, 160.0;
+    m_malus_dear = 212, 32, 512, 14.0;
+    m_malus_cheap = 124, 0, 256, 7.0;
+    m_capt_mult = 342, 100, 900, 25.0;
+    m_capt_sub = 175, -200, 700, 30.0;
+    m_capt_max = 2421, 800, 5000, 160.0;
+    m_cont_rate = 99, 12, 128, 7.0;
+    m_learn_deep = 67, 0, 400, 20.0;
+    m_hist_keep = 84, 40, 100, 3.0;
+    m_hist_swing = 10, 0, 24, 1.0;
+    m_swing_most = 1297, 200, 5000, 110.0;
+    m_upset_step = 101, 0, 400, 15.0;
+    m_upset_max = 1865, 0, 8000, 200.0;
+    m_order_check = 9525, 0, 24000, 800.0;
+    m_order_threat = 992, 0, 2400, 90.0;
+    m_order_attack = 3635, 0, 16000, 600.0;
+    m_order_hit = 136, 0, 512, 14.0;
+    m_order_victim = 252, 100, 600, 22.0;
+    m_eval_shallow = 62, 0, 128, 7.0;
+    m_corr_pawn = 192, 0, 600, 24.0;
+    m_corr_nonpawn = 275, 0, 600, 24.0;
+    m_corr_minor = 86, 0, 400, 20.0;
+    m_corr_moves = 190, 0, 400, 20.0;
+    m_corr_moves4 = 94, 0, 400, 20.0;
+    m_corr_sum_gain = 46, 8, 160, 5.0;
+    m_corr_sum_rate = 64, 8, 128, 5.0;
+    m_corr_limit = 48, 12, 127, 4.0;
+    m_corr_clip = 114, 32, 512, 10.0;
+    m_worth_seventh = 885, 400, 1300, 20.0;
+    m_fade = 513, 0, 2048, 90.0;
+    m_eff_quiet_base = 30, -120, 250, 9.0;
+    m_eff_quiet_div = 227, 150, 400, 12.0;
+    m_eff_noisy_base = -3, -150, 120, 9.0;
+    m_eff_noisy_div = 317, 200, 550, 16.0;
+    m_eff_cut = 2375, 0, 4096, 130.0;
+    m_eff_cut_blind = 673, 0, 3072, 110.0;
+    m_eff_all = -244, -1024, 2048, 100.0;
+    m_eff_in_check = 468, -1000, 2048, 100.0;
+    m_eff_pv = 994, 0, 6000, 160.0;
+    m_eff_ttpv = 495, 0, 5000, 140.0;
+    m_eff_ttpv_score = 276, -500, 4000, 100.0;
+    m_eff_ttpv_depth = 309, -500, 4000, 100.0;
+    m_eff_worse = 1308, 0, 3072, 110.0;
+    m_eff_doubt = 525, -500, 2000, 90.0;
+    m_eff_behind = 221, -500, 1500, 80.0;
+    m_eff_hist_quiet = 11284, 3000, 20000, 600.0;
+    m_eff_hist_noisy = 6478, 2500, 14000, 550.0;
+    m_eff_tt_noisy = 905, 0, 3072, 110.0;
+    m_eff_check = 1020, 0, 3072, 110.0;
+    m_eff_danger = 20, -100, 400, 20.0;
+    m_eff_attack = 457, -500, 2048, 90.0;
+    m_eff_recapture = 612, -500, 2500, 100.0;
+    m_eff_road = 845, -500, 3072, 200.0;
+    m_eff_idle = 620, -500, 2048, 130.0;
+    m_eff_plan = 410, -500, 2048, 90.0;
+    m_eff_cutoffs = 404, 0, 900, 40.0;
+    m_eff_after = 748, -300, 1500, 70.0;
+    m_eff_child_good = 1132, -500, 3072, 110.0;
+    m_eff_child_bad = 622, -500, 3072, 110.0;
+    m_eff_threat = 512, -500, 2048, 90.0;
+    m_threat_loss = 100, 0, 400, 14.0;
+    m_eff_unseen = 459, -500, 2048, 90.0;
+    m_eff_steps = 661, -500, 2048, 110.0;
+    m_steps_late = 1950, 0, 6000, 180.0;
+    m_eff_back = 988, -500, 3072, 150.0;
+    m_eff_refute = 1001, -500, 3072, 180.0;
+    m_refute_moves = 8, 1, 40, 1.2;
+    m_eff_gap = 262, -300, 2000, 80.0;
+    m_eff_alone = -1, -1024, 2048, 100.0;
+    m_eff_raised = 295, -500, 2048, 90.0;
+    m_eff_over = 299, 0, 960, 100.0;
+    m_eff_pv_share = 43, 0, 128, 8.0;
+    m_eff_ttpv_share = 31, 0, 128, 8.0;
+    m_eff_pv_first = 163, 0, 512, 40.0;
+    m_eff_pv_after = 516, 0, 1024, 60.0;
+    m_eff_first = 3211, 1500, 6000, 200.0;
+    m_lead_depth = 5, 2, 14, 0.6;
+    m_lead_high = 336, 0, 1024, 40.0;
+    m_again_deeper = 43, 5, 150, 6.0;
+    m_again_shallower = 17, 0, 60, 3.0;
+    m_again_expected = 45, -100, 400, 12.0;
+    m_again_leaf = 16, 0, 150, 3.5;
+    m_again_back = 2933, 1024, 8000, 300.0;
+    m_again_drop = 122, 20, 500, 25.0;
+    m_prune_depth = 60, 5, 60, 1.0;
+    m_prune_node = 491, 0, 1200, 60.0;
+    m_prune_mark = 444, -500, 2000, 60.0;
+    m_fut_base = 84, 0, 250, 12.0;
+    m_fut_mult = 60, 15, 200, 6.0;
+    m_fut_doubt = 122, 0, 512, 24.0;
+    m_cfut_base = 251, 0, 600, 24.0;
+    m_cfut_mult = 200, 30, 500, 18.0;
+    m_lmp_base = 5, 0, 12, 0.7;
+    m_lmp_mul = 136, 40, 250, 8.0;
+    m_lmp_worse = 48, 25, 100, 4.0;
+    m_lmp_few = 96, 32, 256, 5.0;
+    m_lmp_praised = 267, 128, 1024, 20.0;
+    m_promise_unit = 24, 5, 200, 2.5;
+    m_promise_most = 8, 0, 40, 0.8;
+    m_promise_spare = 249, 0, 1000, 20.0;
+    m_hist_prune = 4706, 500, 10000, 350.0;
+    m_hist_spare = 5298, 0, 20000, 700.0;
+    m_see_quiet = 18, 3, 60, 2.2;
+    m_see_hung = 216, 0, 800, 25.0;
+    m_see_noisy = 86, 15, 220, 8.0;
+    m_see_hist = 16, 0, 64, 3.0;
+    m_se_depth = 5, 3, 10, 0.5;
+    m_se_known = 6, 1, 8, 0.4;
+    m_se_share = 50, 30, 75, 2.5;
+    m_se_margin = 3, 2, 48, 1.5;
+    m_se_former = 8, 0, 48, 2.5;
+    m_se_second = 16, 0, 120, 5.0;
+    m_se_third = 147, 0, 600, 12.0;
+    m_se_pv = 174, 0, 400, 16.0;
+    m_se_doubt = 79, 0, 256, 12.0;
+    m_se_most = 10, 4, 40, 2.0;
+    m_se_neg_beta = 1985, 0, 4096, 150.0;
+    m_se_neg_cut = 2073, 0, 4096, 150.0;
+    m_se_neg_alpha = 1048, 0, 3072, 120.0;
+    m_se_multi = 61, 0, 100, 6.0;
+    m_blind_from = 5, 2, 12, 0.4;
+    m_beta_weight = 139, 0, 1024, 14.0;
+    m_rfp_margin = 31, 8, 150, 5.0;
+    m_rfp_curve = 40, 0, 80, 4.0;
+    m_rfp_better = 79, 0, 150, 7.0;
+    m_rfp_swing = 29, 0, 100, 5.0;
+    m_rfp_doubt = 84, 0, 512, 24.0;
+    m_rfp_quiet = 29, 0, 120, 6.0;
+    m_rfp_keep = 52, 0, 100, 6.0;
+    m_nmp_base = 5663, 2048, 8192, 250.0;
+    m_nmp_slope = 377, 100, 700, 25.0;
+    m_nmp_eval_div = 184, 80, 500, 16.0;
+    m_nmp_most = 3072, 512, 8192, 250.0;
+    m_nmp_margin_base = 100, 0, 400, 20.0;
+    m_nmp_margin_depth = 29, 0, 60, 2.5;
+    m_null_told = 66, 0, 128, 7.0;
+    m_calm_depth = 6, 2, 16, 0.5;
+    m_calm_lead = 17, -100, 300, 4.0;
+    m_nmp_look = 75, 20, 100, 5.0;
+    m_probcut_depth = 5, 1, 8, 0.5;
+    m_probcut_less = 6, 1, 8, 0.4;
+    m_probcut_margin = 153, 40, 400, 14.0;
+    m_probcut_better = 36, 0, 150, 8.0;
+    m_qs_near_depth = 3, 1, 8, 0.4;
+    m_qs_near_beta = 11, 0, 80, 2.0;
+    m_qs_near_alpha = 13, 0, 80, 2.0;
+    m_qs_evasions = 1, 1, 6, 0.3;
+    m_promise_evade = 46, 0, 400, 6.0;
+    m_qs_fut = 173, 30, 450, 12.0;
+    m_qs_victim = 96, 30, 140, 5.0;
+    m_qs_see = -36, -150, 100, 9.0;
+    m_qs_moves = 3, 1, 12, 0.6;
+    m_qs_keep = 58, 0, 100, 6.0;
+    m_path_one = 3, -64, 96, 16.0;
+    m_path_two = -1, -64, 96, 16.0;
+    m_eff_swing = 108, -2000, 2000, 140.0;
+    m_eff_men = 41, -480, 640, 80.0;
+    m_eff_ply = -47, -1000, 1000, 100.0;
+    m_eff_place = 183, -1500, 1500, 150.0;
+    m_eff_short = -618, -2000, 2000, 140.0;
+    m_eff_settled = 58, -1500, 1500, 70.0;
+    m_lmp_trend = -9, -100, 100, 6.0;
+    m_fut_trend = 170, -300, 300, 30.0;
+    m_fut_men = -16, -140, 200, 20.0;
+    m_see_behind = -7, -128, 256, 20.0;
+    m_rfp_trend = 7, -200, 200, 20.0;
+    m_rfp_men = -15, -150, 150, 30.0;
+    m_rfp_place = -5, -160, 160, 16.0;
+    m_rfp_hung = 20, -150, 200, 20.0;
+    m_nmp_trend = -14, -200, 200, 20.0;
+    m_nmp_doubt = 24, -200, 256, 16.0;
+    m_nmp_men = -11, -900, 900, 90.0;
+    m_probcut_doubt = -10, -200, 256, 16.0;
+    m_se_trust = -28, -100, 100, 14.0;
+    m_se_lead = -6, -200, 200, 30.0;
+    m_se_over = 191, -2000, 2000, 200.0;
+    m_qs_doubt = 35, -300, 400, 30.0;
+    m_qs_men = 2, -120, 120, 10.0;
+    // What a helper does otherwise than the first thread (added or taken off).
+    aid_effort = 17, -1024, 1024;
+    aid_ply = 8, -800, 800;
+    aid_count = 21, -100, 40;
+    aid_history = -238, -8000, 5930;
+    aid_futility = -1, -160, 160;
+    aid_reverse = -6, -40, 8;
+    aid_null = -144, -3000, 3000;
+    aid_test = -2, -20, 15;
+    aid_second = -5, -17, 60;
+
     // ----- The window at the root -----
     // Aspiration half-width at the start of an iteration.
     asp_delta = 6, 3, 40, 1.2;
@@ -412,6 +651,8 @@ params! {
     // Tests only: the first helper overlooks a stop for this many milliseconds.
     smp_late = 0, 0, 10000;
 }
+
+const _: [fn() -> i32; 2] = [empty_one, empty_two];
 
 #[cfg(feature = "tune")]
 pub fn set(name: &str, value: i32) -> bool {

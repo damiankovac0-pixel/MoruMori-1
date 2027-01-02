@@ -46,7 +46,6 @@ mod tests;
 mod chess960_tests;
 #[cfg(threats)]
 mod threats;
-mod trace;
 mod tt;
 mod types;
 mod uci;
@@ -100,8 +99,6 @@ fn run_command() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None => uci::run(),
-        #[cfg(feature = "trace")]
-        Some("trace") => trace::run(&args[1..]),
         Some("bench") => bench::run(args.get(1).and_then(|s| s.parse().ok())),
         #[cfg(feature = "steps")]
         Some("steps") => steps::run(&args[1..]),
