@@ -1,0 +1,50 @@
+name: kinds
+# Throwaway: what a node costs by its kind, in five commits on the way to 0.3.5, by the time stamp counter of x86 (kinds/kinds.rs).
+on:
+  push:
+    branches: ['bench/kinds-*']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  kinds:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    name: kinds (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 400
+      - name: Build
+        run: |
+          command -v ld.lld || { l=$(ls /usr/bin/ld.lld-* 2>/dev/null | sort -V | tail -1); if [[ $l ]]; then sudo ln -s "$l" /usr/local/bin/ld.lld; else sudo apt-get -q update && sudo apt-get -qy install lld; fi; }
+          lscpu | grep "Model name"; free -m; df -h .
+          bash kinds/build.sh ${{ matrix.shard }}
+      - name: Seats
+        run: |
+          # 600,000 nodes a move, every other seat with the sections inside a node, Hash 256, 35 minutes, one seat a processor.
+          python3 kinds/seats.py bins scripts/speed_games.txt 600000 12 256 35 "$(nproc)" ${{ matrix.shard }} 8 > kinds-${{ matrix.shard }}.jsonl
+          wc kinds-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: kinds-${{ matrix.shard }}
+          path: kinds-*.jsonl
+  read:
+    needs: kinds
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kinds-*
+          merge-multiple: true
+          path: all
+      - run: |
+          for p in "972afd20 8f441ca6" "8f441ca6 353207ca" "353207ca a2b6dc4e" "a2b6dc4e 4abe6138" "972afd20 4abe6138"; do for m in 1 2; do echo; echo "## $p, mode $m"; MODE=$m python3 kinds/split.py $p all/*.jsonl; done; done | tee -a "$GITHUB_STEP_SUMMARY"
