@@ -52,8 +52,6 @@ const CORR_SIZE: usize = 65536;
 /// kings, the last two moves, the last move and the one three plies before it.
 const CORR_TABLES: usize = 6;
 const CORR_GRAIN: i32 = 256;
-/// Parts of a centipawn in which the tables keep the size of what a correction left.
-const LEFT_GRAIN: i32 = 16;
 /// By men on the board (2-5, 6-9, .. 30-32), in 1/200: what a score of the
 /// network is worth more or less than its number, by the results of games of
 /// our 1,024 wide networks at 10+0.1 (logistic fit of result to score).
@@ -755,10 +753,8 @@ fn lesson(depth: i32, mult: i32, sub: i32, max: i32) -> i32 {
     (mult * depth - sub).min(max).max(0) + (depth - 8).max(0) * learn_deep()
 }
 
-/// A slot of the correction tables, in one number, so that what is read together
-/// lies together: what the evaluation was wrong by (16 bits), how many lessons it
-/// has had (4 bits, up to 15) and how large an error was left all the same, above
-/// or below that of a place nobody knows (12 bits).
+/// A slot of the correction tables, in one number: what the evaluation was wrong by
+/// (16 bits) and how many lessons it has had (4 bits, up to 15).
 #[derive(Clone, Copy)]
 struct Lesson(u32);
 
@@ -772,49 +768,8 @@ impl Lesson {
         (self.0 >> 16 & 15) as i32
     }
     #[inline(always)]
-    fn left(self) -> i32 {
-        self.0 as i32 >> 20
-    }
-    #[inline(always)]
-    fn of(error: i32, number: i32, left: i32) -> Lesson {
-        Lesson(error as i16 as u16 as u32 | (number.min(15) as u32) << 16 | (left.clamp(-2048, 2047) as u32) << 20)
-    }
-}
-
-/// What the correction tables say of a place: what the evaluation was lately wrong
-/// by there, and how large an error was left all the same. The second is what the
-/// search measures all its distances in: a lead of 60 centipawns is safe where
-/// results lie 15 from the evaluation and says little where they lie 50 from it.
-///
-/// Counted at 234,000 nodes of our own games, in searches of 1.5 million nodes: of
-/// nodes that stand 60 to 100 above beta 0.1 to 0.4% miss it in the quarter with
-/// the least doubt and 1.7 to 4.7% in that with the most, at every depth alike; and
-/// a late move whose evaluation lies so many doubts below alpha beats it as often
-/// in a calm place as in a wild one. The size of the correction, which stood for
-/// doubt before, tells 2 to 6% of the size of the next error, this 31 to 38%.
-#[derive(Clone, Copy)]
-struct Place {
-    /// The error to take off the evaluation, in centipawns.
-    correction: i32,
-    /// The doubt against that of a mean place, in 1/256.
-    doubt: i32,
-    /// The inverse of it, in 1/256.
-    trust: i32,
-}
-
-impl Place {
-    /// Nothing is known: in check.
-    const MEAN: Place = Place { correction: 0, doubt: 256, trust: 256 };
-
-    /// What a distance in centipawns would be at a mean place.
-    #[inline(always)]
-    fn weigh(&self, distance: i32) -> i32 {
-        distance * self.trust / 256
-    }
-    /// How many centipawns here are worth so many at a mean place.
-    #[inline(always)]
-    fn margin(&self, mean: i32) -> i32 {
-        mean * self.doubt / 256
+    fn of(error: i32, number: i32) -> Lesson {
+        Lesson(error as i16 as u16 as u32 | (number.min(15) as u32) << 16)
     }
 }
 
@@ -1617,44 +1572,29 @@ impl Worker {
         }
     }
 
-    /// What the tables say of the place `pos`, the position at `ply`: how far the
-    /// evaluation has lately been wrong in positions that share its structure, pieces
-    /// or last moves, and how far it still was once corrected.
+    /// How far the evaluation has lately been wrong in positions that share their
+    /// structure, pieces or last moves with `pos`, the position at `ply`.
     #[inline(always)]
-    fn place(&self, pos: &Position, ply: usize) -> Place {
+    fn correction(&self, pos: &Position, ply: usize) -> i32 {
         match &self.sh.common {
-            Some(common) => self.common_place(common, pos, ply),
-            None => Self::hear(&self.hist.corr, self.corr_slots(pos, ply, 0)),
+            Some(common) => self.common_correction(common, pos, ply),
+            None => Self::weigh_corrections(&self.hist.corr, self.corr_slots(pos, ply, 0)),
         }
     }
 
     #[inline(never)]
-    fn common_place(&self, common: &Common, pos: &Position, ply: usize) -> Place {
-        Self::hear(&common.corr, self.corr_slots(pos, ply, common.more))
-    }
-
-    /// The first half of `place` alone.
-    #[inline(always)]
-    fn correction(&self, pos: &Position, ply: usize) -> i32 {
-        self.place(pos, ply).correction
+    fn common_correction(&self, common: &Common, pos: &Position, ply: usize) -> i32 {
+        Self::weigh_corrections(&common.corr, self.corr_slots(pos, ply, common.more))
     }
 
     #[inline(always)]
-    fn hear(corr: &[AtomicU32], slots: [usize; CORR_TABLES]) -> Place {
-        let said = slots.map(|i| {
+    fn weigh_corrections(corr: &[AtomicU32], slots: [usize; CORR_TABLES]) -> i32 {
+        let [p, w, b, m, l, f] = slots.map(|i| {
             debug_assert!(i < corr.len());
             // SAFETY: a slot is below the tables' number times two sides times their slots a side.
-            Lesson(unsafe { corr.get_unchecked(i).load(Relaxed) })
+            Lesson(unsafe { corr.get_unchecked(i).load(Relaxed) }).error()
         });
-        let [p, w, b, m, l, f] = said.map(Lesson::error);
-        let correction =
-            (p * corr_pawn() + (w + b) * corr_nonpawn() + m * corr_minor() + l * corr_moves() + f * corr_moves4()) / 256 / CORR_GRAIN;
-        // All tables have the same say in the doubt: with weights of their own they
-        // foretold no more.
-        let left: i32 = said.map(Lesson::left).iter().sum();
-        let still = (doubt_unknown() * LEFT_GRAIN + left * doubt_loud() / (128 * CORR_TABLES as i32)).max(doubt_least() * LEFT_GRAIN);
-        let doubt = ((still + doubt_rest() * LEFT_GRAIN) * 256 / ((doubt_mean() + doubt_rest()) * LEFT_GRAIN)).clamp(32, 2048);
-        Place { correction, doubt, trust: (1 << 16) / doubt }
+        (p * corr_pawn() + (w + b) * corr_nonpawn() + m * corr_minor() + l * corr_moves() + f * corr_moves4()) / 256 / CORR_GRAIN
     }
 
     /// Static evaluation as the search uses it: faded as the fifty-move
@@ -1679,14 +1619,13 @@ impl Worker {
     }
 
     /// Teach every table a share of what was left of the error, `diff`, that
-    /// grows with the depth of the result; and how large it was.
+    /// grows with the depth of the result.
     fn learn_correction(&self, pos: &Position, ply: usize, diff: i32, depth: i32) {
         // Add up what is left of the error until it is gone. An entry only
         // leaks with the size of the step, the more the nearer it is to its
         // limit, so what was learned stays while nothing speaks against it.
         let share = ((depth + 1) * corr_sum_gain() / 16).min(corr_sum_rate());
         let error = diff.clamp(-corr_clip(), corr_clip()) * CORR_GRAIN;
-        let left = (diff.abs().min(doubt_clip()) - doubt_unknown()) * LEFT_GRAIN;
         let limit = corr_limit() * CORR_GRAIN;
         let (corr, slots) = match &self.sh.common {
             Some(common) => (&common.corr[..], self.corr_slots(pos, ply, common.more)),
@@ -1701,8 +1640,7 @@ impl Worker {
             let young = |first: i32| first * 2 / (2 + e.number());
             let step = error * share.max(young(corr_first())) / 256;
             let error = (e.error() + step - e.error() * step.abs() / limit).clamp(-limit, limit);
-            let moved = e.left() + (left - e.left()) * doubt_rate().max(young(doubt_first())) / 256;
-            corr[slot].store(Lesson::of(error, e.number() + 1, moved).0, Relaxed);
+            corr[slot].store(Lesson::of(error, e.number() + 1).0, Relaxed);
         }
     }
 
@@ -1999,7 +1937,6 @@ impl Worker {
         }
 
         let (raw_eval, static_eval);
-        let mut here = Place::MEAN;
         let mut best;
         if in_check {
             raw_eval = NO_SCORE;
@@ -2011,8 +1948,7 @@ impl Worker {
                 Some(e) if e.eval != NO_SCORE => e.eval,
                 _ => self.evaluate(pos, ply),
             };
-            here = self.place(pos, ply);
-            static_eval = self.adjusted(pos, raw_eval, here.correction);
+            static_eval = self.adjusted(pos, raw_eval, self.correction(pos, ply));
             self.stack[ply + SS].static_eval = static_eval;
             best = entry.map_or(static_eval, |e| e.sharpen(static_eval));
             if best >= beta && trace.gives_up(Move::NONE, Why::QsPat, 0, beta) {
@@ -2037,8 +1973,8 @@ impl Worker {
         let mut asked = false;
         let mut best_move = Move::NONE;
         let mut tried = 0;
-        // What quiet moves may still bring, more where the evaluation errs more.
-        let futility = static_eval + here.margin(qs_fut());
+        // What quiet moves may still bring.
+        let futility = static_eval + qs_fut();
         self.keys.push(pos.hash);
         while let Some(mv) =
             picker.next(pos, self, at).or_else(|| self.late_check(pos, ply, futility > alpha, &mut asked))
@@ -2127,10 +2063,10 @@ impl Worker {
     /// zero: the hash move stands alone) and the score they reached. The
     /// node's own counters are left as they were.
     #[allow(clippy::too_many_arguments)]
-    fn singular(&mut self, pos: &Position, e: &TTEntry, here: &Place, depth: i32, beta: i32, ply: usize, cut_node: bool, pv_node: bool) -> (i32, i32) {
+    fn singular(&mut self, pos: &Position, e: &TTEntry, depth: i32, beta: i32, ply: usize, cut_node: bool, pv_node: bool) -> (i32, i32) {
         let s = ply + SS;
         let former = self.stack[s].former_pv && !pv_node;
-        let bar = e.score - here.margin(depth * (se_margin() + se_former() * former as i32)) / 16;
+        let bar = e.score - depth * (se_margin() + se_former() * former as i32) / 16;
         // At depth 0 quiescence would answer, which knows no excluded move.
         let look = ((depth - 1) * se_share() / 100).max(1);
         if let Some(score) = self.told(pos, e.mv, bar, beta, look) {
@@ -2341,13 +2277,12 @@ impl Worker {
                 }
             }
         };
-        let here = if in_check { Place::MEAN } else { self.place(pos, ply) };
         let own_eval = if in_check {
             NO_SCORE
         } else if testing {
             self.stack[s].static_eval
         } else {
-            self.adjusted(pos, raw_eval, here.correction)
+            self.adjusted(pos, raw_eval, self.correction(pos, ply))
         };
         self.stack[s].static_eval = own_eval;
         let eval = if in_check { -INF } else { self.estimate(own_eval, entry) };
@@ -2403,9 +2338,7 @@ impl Worker {
         // (Not where the fifty-move counter may run out before the depth does: there the
         // lead has to be shown.)
         if !pv_node && !testing && !in_check && (pos.halfmove as i32) < 100 - depth {
-            // Reverse futility: so many doubts ahead that the remaining depth will not
-            // change it. (Counted at 234,000 nodes that were searched in spite of it: 1% of
-            // them miss beta at a lead of three and a half doubts, at every depth.)
+            // Reverse futility: so far ahead that the remaining depth will not change it.
             // A lead that only the correction makes does not cut: the network itself must
             // reach beta, or the hash table say so. (An upper bound, which lowers the
             // estimate, does not.)
@@ -2415,7 +2348,7 @@ impl Worker {
                     + rfp_quiet() * (!tt_move.is_none() && !tt_move.is_noisy()) as i32
                     + rfp_former() * former_pv as i32;
                 // Standing still is no proof where every move may spoil the position.
-                if here.weigh(eval - beta) >= margin.max(rfp_least() * depth)
+                if eval - beta >= margin.max(rfp_least() * depth)
                     && !(depth >= rfp_squeeze() && Self::squeezed(pos))
                     && trace.gives_up(Move::NONE, Why::Reverse, depth * PLY, beta)
                 {
@@ -2423,10 +2356,10 @@ impl Worker {
                 }
             }
 
-            // Null move: if passing still beats beta, the position is too good. The
-            // evaluation has to be ahead itself: without a lead such a cut was wrong in 8
-            // to 12% of our cases at every depth, with one in 0 to 1.5%.
-            let lead = here.weigh(own_eval - beta);
+            // Null move: if passing still beats beta, the position is too good. With few
+            // plies to go the evaluation has to be ahead itself, by less for each ply more;
+            // deep down it may even lie a little below beta.
+            let lead = own_eval - beta;
             if depth >= nmp_depth()
                 && cut_node
                 && !test_hash
@@ -2437,7 +2370,7 @@ impl Worker {
                 && pos.has_non_pawn_material(pos.stm)
                 && beta > -MATE_IN_MAX
             {
-                let more = (here.weigh(eval - beta) * PLY / nmp_lead_div()).min(nmp_most());
+                let more = ((eval - beta) * PLY / nmp_lead_div()).min(nmp_most());
                 let left = depth - (nmp_base() + depth * nmp_slope() + more) / PLY;
                 let mut next = *pos;
                 next.make_null();
@@ -2495,7 +2428,7 @@ impl Worker {
 
             // ProbCut: a capture that beats beta by a margin at reduced depth
             // almost always beats beta at full depth. (Common knowledge.)
-            let bar = beta + here.margin(probcut_margin() - probcut_better() * improving as i32).max(probcut_least());
+            let bar = beta + probcut_margin() - probcut_better() * improving as i32;
             if depth >= probcut_depth()
                 && cut_node
                 && beta.abs() < MATE_IN_MAX
@@ -2544,14 +2477,14 @@ impl Worker {
         let mut gap = 0;
         if test_hash {
             let e = entry.unwrap();
-            let (short, score) = self.singular(pos, &e, &here, depth, beta, ply, cut_node, pv_node);
+            let (short, score) = self.singular(pos, &e, depth, beta, ply, cut_node, pv_node);
             if self.stopped {
                 return 0;
             }
             trace.note(if short > 0 { Why::TestAlone } else if score >= beta { Why::TestMany } else { Why::TestLevel }, depth * PLY, self.nodes);
             if short > 0 {
                 // Alone: extend, more the further the others fell short.
-                gap = here.weigh(short);
+                gap = short;
                 let slack = if pv_node { se_pv() } else { 0 };
                 let ramp = |full: i32| ((gap - slack) * PLY / (full + 1)).clamp(0, PLY);
                 extension = PLY;
@@ -2577,7 +2510,6 @@ impl Worker {
         node += eff_all() * !(cut_node || pv_node) as i32;
         node -= eff_in_check() * in_check as i32;
         node += eff_worse() * !improving as i32;
-        node -= eff_doubt() * (here.doubt - 256) / 256;
         node += eff_gap() * gap.min(eff_gap_most()) / 128;
         // How much the node matters: it is, or was, on a principal variation.
         // That says how deep its moves deserve to be searched, not how many
@@ -2647,7 +2579,7 @@ impl Worker {
             // Leaving out rests on the word of the evaluation. By how much the best move
             // so far has broken it: then more quiets are tried, and a bad history excuses
             // less. (Two plies were worse than one, by our count, for want of this.)
-            let broken = if best_score > -MATE_IN_MAX { here.weigh(promise - best_score).max(0) } else { 0 };
+            let broken = if best_score > -MATE_IN_MAX { (promise - best_score).max(0) } else { 0 };
 
             // ----- What the move says of its own depth -----
             let hist = if quiet {
@@ -2691,7 +2623,7 @@ impl Worker {
                 let hopes = !in_check && !checks && alpha < MATE_IN_MAX;
                 if quiet {
                     // So far below alpha that no quiet move of this depth makes it good.
-                    if hopes && here.weigh(alpha - own_eval) >= fut_base() + fut_mult() * reach / PLY && trace.gives_up(mv, Why::Futility, depth * PLY, alpha) {
+                    if hopes && alpha - own_eval >= fut_base() + fut_mult() * reach / PLY && trace.gives_up(mv, Why::Futility, depth * PLY, alpha) {
                         // The moves still to come have less history,
                         // unless this one was put before them for
                         // another reason. (Incipit has this idea too.)
@@ -2731,7 +2663,7 @@ impl Worker {
                     // A capture that cannot come near alpha even if it wins the piece.
                     if hopes
                         && !mv.is_promo()
-                        && here.weigh(alpha - own_eval - SEE_VALUE[victim(pos, mv)]) >= cfut_base() + cfut_mult() * reach / PLY + hist * cfut_hist() / 1024
+                        && alpha - own_eval - SEE_VALUE[victim(pos, mv)] >= cfut_base() + cfut_mult() * reach / PLY + hist * cfut_hist() / 1024
                         && trace.gives_up(mv, Why::Small, depth * PLY, alpha)
                     {
                         continue;
@@ -2771,7 +2703,7 @@ impl Worker {
                 && !testing
                 && !test_hash
                 && !in_check
-                && (1..=close_call()).contains(&here.weigh(beta - own_eval))
+                && (1..=close_call()).contains(&(beta - own_eval))
                 && above < se_most()
                 && deeper_yet
             {
@@ -2793,8 +2725,8 @@ impl Worker {
                     let (after, child) = self.evaluate_after(&next, ply);
                     if alpha.abs() < MATE_IN_MAX {
                         // The chance that a late move beats alpha falls by a factor of 2.5 for
-                        // the first doubts its evaluation lies below, less for each further one.
-                        stands = here.weigh(after - alpha);
+                        // the first steps its evaluation lies below, less for each further one.
+                        stands = after - alpha;
                         spared -= eff_after() * (bent(stands) - bent(after_mean())) / 128;
                     }
                     if let Some(e) = child {
@@ -2806,7 +2738,7 @@ impl Worker {
                     }
                 }
                 // While nothing comes near alpha the next one is looked at more closely.
-                spared -= eff_short() * (here.weigh(alpha - best_score).clamp(0, short_most()) - short_mean()) / 128;
+                spared -= eff_short() * ((alpha - best_score).clamp(0, short_most()) - short_mean()) / 128;
                 // A reply that refutes the move we are about to play is worth
                 // more than any other; the wrong ones stood early in the list.
                 if pv_node && ply == 1 && seen as i32 <= refute_moves() {
@@ -2842,7 +2774,7 @@ impl Worker {
                 // The more the evaluation lies above beta, the less will show it.
                 // (Like idea: Feldmann's chess program Zugzwang, Stockfish, Viridithas.)
                 if cut_node && !pv_node && !testing && !in_check && depth >= lead_depth() {
-                    let less = lead_high() * here.weigh(own_eval - beta).clamp(0, lead_most()) / 128;
+                    let less = lead_high() * (own_eval - beta).clamp(0, lead_most()) / 128;
                     d = plies(d * PLY - less).max(d.min(1));
                 }
                 let d = trace.shorter(mv, (depth - 1) * PLY, d * PLY) / PLY;
@@ -2851,7 +2783,7 @@ impl Worker {
                 // Quiescence alone says that this quiet beats alpha, and by
                 // little: there it errs most, as it sees no quiet answer. (Unbounded, one
                 // such look led to the next: 107 plies deep in an iteration of ten.)
-                if d <= 0 && quiet && deeper_yet && score > alpha && here.weigh(score - alpha) <= again_leaf() && !self.stopped {
+                if d <= 0 && quiet && deeper_yet && score > alpha && score - alpha <= again_leaf() && !self.stopped {
                     score = -self.search(&next, -alpha - 1, -alpha, 1, ply + 1, !cut_node);
                     trace.looked(Look::Again, mv, seen, PLY, PLY, alpha, score, self.nodes);
                 }
@@ -4209,45 +4141,15 @@ mod shared_tests {
         });
     }
 
-    /// The three parts of a lesson come back as they went into its slot.
+    /// The parts of a lesson come back as they went into its slot.
     #[test]
     fn a_lesson_keeps_its_parts() {
         for error in [-32768, -12288, -1, 0, 1, 777, 12288, 32767] {
             for number in [0, 1, 14, 15, 40] {
-                for left in [-2048, -640, -1, 0, 1, 1920, 2047, 5000] {
-                    let l = Lesson::of(error, number, left);
-                    assert_eq!((l.error(), l.number(), l.left()), (error, number.min(15), left.min(2047)));
-                }
+                let l = Lesson::of(error, number);
+                assert_eq!((l.error(), l.number()), (error, number.min(15)));
             }
         }
-    }
-
-    /// Where results stay near the evaluation a place is trusted more and more, where
-    /// they lie far from it on both sides less and less; and an unknown place is the
-    /// same for everybody.
-    #[test]
-    fn doubt_follows_the_errors() {
-        deep(|| {
-            let pos = Position::from_fen("4k3/pp3ppp/2n5/8/8/2N5/PP3PPP/4K3 w - - 0 1").unwrap();
-            let doubts = |error: i32| {
-                let w = Worker::new(0, Shared::new(1, 1));
-                (0..12)
-                    .map(|i| {
-                        let doubt = w.place(&pos, 6).doubt;
-                        w.learn_correction(&pos, 6, if i % 2 == 0 { error } else { -error }, 8);
-                        doubt
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let (calm, wild) = (doubts(2), doubts(300));
-            assert_eq!(calm[0], wild[0]);
-            assert!(calm.is_sorted_by(|a, b| a >= b) && calm[11] < calm[0], "{calm:?}");
-            assert!(wild.is_sorted_by(|a, b| a <= b) && wild[11] > wild[0], "{wild:?}");
-            // A distance weighs more where less is doubted, and margins the other way.
-            let at = |doubt: i32| Place { correction: 0, doubt, trust: (1 << 16) / doubt };
-            assert!(at(128).weigh(50) == 100 && at(256).weigh(50) == 50 && at(512).weigh(50) == 25);
-            assert!(at(128).margin(50) == 25 && at(256).margin(50) == 50 && at(512).margin(50) == 100);
-        });
     }
 
     /// One thread has nobody to ask, to tell or to borrow from.
@@ -4414,7 +4316,7 @@ mod slow_tests {
             (w.stack[slot].cutoffs, w.stack[slot].static_eval) = (70 + n as i32, 20);
         }
         w.root_depth = 8;
-        w.singular(&pos, &entry, &Place::MEAN, 8, 0, 2, true, false);
+        w.singular(&pos, &entry, 8, 0, 2, true, false);
         for (n, slot) in [s, s + 1].into_iter().enumerate() {
             let left = &w.stack[slot];
             assert!(left.excluded.is_none(), "{n}");
