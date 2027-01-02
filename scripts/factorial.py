@@ -2,7 +2,7 @@
 """Many on/off switches of the search in the same games: what each is worth.
 
   scripts/factorial.py run --engine target/tune/release/MoruMori-1 --out data/f.jsonl [--tc 5+0.05]
-      [--node-time 4000 | --real-clock] [--threads 4] [--flip 0.75] [--on f_a,f_b] [--out-of-play f_c] [--cpus 0-3] [--seed 1] [--pairs N]
+      [--node-time 4000 | --real-clock [--every-cpu]] [--threads 4] [--flip 0.75] [--on f_a,f_b] [--out-of-play f_c] [--cpus 0-3] [--seed 1] [--pairs N]
       [--bundle NAME:OPTION=VALUE,... ...] [--files DIR] [--bundle-flip 1]
   scripts/factorial.py fetch --files DIR NAME:OPTION=VALUE,... ...
   scripts/factorial.py analyse RUN_ID|FILE ... [--least 0] [--without f_a,f_b] [--exam FILE] [--silences f_c:f_d,f_e] [--plan next.json]
@@ -337,6 +337,8 @@ def run(a):
     bundles = bundles_of(a, engine, names, set(names) - set(out_of_play))
     both = bundles.pop(BOTH, {})
     a.node_time = round(a.node_time * both.get("speed", 1))
+    if a.every_cpu and not a.real_clock:
+        sys.exit("--every-cpu is for --real-clock: the node clock uses every CPU as it is")
     if a.real_clock:
         a.node_time = 0
     else:
@@ -356,10 +358,10 @@ def run(a):
     if a.threads > 1:
         cpus = spsa.one_game_a_group(cpus or list(range(os.cpu_count() or 1)), a.threads)
     else:
-        cpus = one_cpu_a_core(cpus) if a.real_clock else cpus or [None] * (os.cpu_count() or 1)
+        cpus = one_cpu_a_core(cpus) if a.real_clock and not a.every_cpu else cpus or [None] * (os.cpu_count() or 1)
     host = spsa.Host("local", engine, book, cpus)
     out = open(a.out, "x")
-    head = dict(names=names + list(bundles), seed=a.seed, flip=a.flip, on=on, out_of_play=out_of_play, tc=a.tc, node_time=a.node_time, threads=a.threads, hash=a.hash,
+    head = dict(names=names + list(bundles), seed=a.seed, flip=a.flip, on=on, out_of_play=out_of_play, tc=a.tc, node_time=a.node_time, threads=a.threads, games_at_once=len(cpus), hash=a.hash,
                 book=spsa.fingerprint(book), engine=spsa.fingerprint(engine))
     if both:
         head["both"] = {k: v for k, v in both.items() if k not in ("play", "away")}
@@ -553,6 +555,7 @@ class Belief:
         # expansion in U^2 (`overlap`), its trace from random vectors.
         # (Everything beside `z` is brought to its precision: numpy is very slow at mixing two.)
         size, cross, right_z = (np.float64(v) for v in ((z ** 2).sum(0), np.float32(x.T) @ z, z.T @ np.float32(y)))
+        self.observed = size > 0
         alone = z.T @ np.float32(y - x @ np.linalg.lstsq(x, y, rcond=None)[0])
         probes = np.random.default_rng(1).choice(np.array([-1, 1], z.dtype), (len(y), 32))
         square = ((z @ (z.T @ probes)) ** 2).sum() / probes.shape[1]
@@ -562,7 +565,9 @@ class Belief:
         for between in self.BETWEEN:
             var = between ** 2 / (1 + between ** 2 * size)
             left, h = gram - cross * var @ cross.T, right_x - cross @ (var * right_z)
-            base = right_z @ (var * right_z) - np.log1p(between ** 2 * size).sum() + 2 * var.mean() ** 2 * overlap
+            base = right_z @ (var * right_z) - np.log1p(between ** 2 * size).sum()
+            if self.observed.any():
+                base += 2 * var[self.observed].mean() ** 2 * overlap
             base -= 2 * between / self.BETWEEN_SCALE
             for spread, drift in itertools.product(self.SPREADS, self.DRIFTS if width > k + 1 else self.DRIFTS[:1]):
                 prior = np.diag([spread ** 2] * k + [self.FADE_SD ** 2] + [drift ** 2] * (width - k - 1))
@@ -748,7 +753,9 @@ def analyse(a):
     # A switch that was out of play in every pair has nothing to tell.
     played = (plus != minus).any(0)
     names, plus, minus = [n for n, p in zip(names, played) if p], plus[:, played], minus[:, played]
-    silent = [(names.index(one), [names.index(n) for n in others]) for one, others in silent]
+    if not names:
+        sys.exit("no switch differed in any pair")
+    silent = [(names.index(one), [names.index(n) for n in others if n in names]) for one, others in silent if one in names]
     k, n = len(names), len(rows)
     result = np.array([r[5] - r[6] for r in rows], float)
     y = PAIR_ELO * result
@@ -791,7 +798,8 @@ def analyse(a):
     print(f"{n} pairs of {chains} chains, {k} switches; pairs by wins - losses {counts}, "
           f"variance {result.var():.3f}; first side {y.mean():+.2f} +/- {1.96 * y.std() / math.sqrt(n):.2f} Elo (should be 0)")
     halves = [least_squares(found["x"][h::2], found["y"][h::2])[0] for h in (0, 1)]
-    print(f"every second pair against the others: correlation of the effects {np.corrcoef(*(half[~own] for half in halves))[0, 1]:+.2f}")
+    if (~own).sum() > 1:
+        print(f"every second pair against the others: correlation of the effects {np.corrcoef(*(half[~own] for half in halves))[0, 1]:+.2f}")
     if a.exam:
         for text, part in (("all", known), ("those it rates above its mean", known & (exam > 0)), ("below", known & (exam < 0))):
             slope, slope_se, _ = least_squares(np.column_stack([np.ones(part.sum()), exam[part]]) / se[part, None], b[part] / se[part])
@@ -803,8 +811,10 @@ def analyse(a):
     texts = ["true effects spread by", "two switches together, beyond their sum, spread by", "effects in the earlier runs differ by"]
     for which, text in enumerate(texts[:3 if earlier.any() else 2]):
         print("{} {:.2f} Elo ({} to {})".format(text, *belief.spreads(which)))
-    m, sd = belief.of(np.append(np.zeros(k), np.full(k * (k - 1) // 2, 2 / (k * (k - 1)))))
-    print(f"any two together, on average {m:+.3f} +/- {1.96 * sd:.3f} Elo beyond their sum")
+    observed = np.flatnonzero(belief.observed)
+    if len(observed):
+        m, sd = belief.of(np.append(np.zeros(k), belief.observed / len(observed)))
+        print(f"any two together, on average {m:+.3f} +/- {1.96 * sd:.3f} Elo beyond their sum")
 
     print(f"\nWorth of each switch, Elo at the match conditions, in the company of {share.sum():.0f} of {k}.\n"
           "measured: least squares, +/- 95%. likely: after shrinking, +/- 95%; P: chance to be above zero.\n"
@@ -832,9 +842,12 @@ def analyse(a):
     # Two switches together: one at a time on what the single effects leave.
     z, left = found["z"], found["left"]
     tell_bundles(bundles, names, speed, (plus - minus)[timed].astype(float), rate, charged, found)
-    size, left = np.float64((z ** 2).sum(0)), np.float32(left)
-    g = z.T @ left / size
-    g_se = np.sqrt((z ** 2).T @ left ** 2) / size
+    # With opposite settings a pair of switches has an empty column.
+    # It says nothing and must not enter the ranking or its correction.
+    left = np.float32(left)
+    size = np.float64((z ** 2).sum(0))[observed]
+    g = (z.T @ left)[observed] / size
+    g_se = np.sqrt(((z ** 2).T @ left ** 2)[observed]) / size
     score = np.abs(g / g_se)
     first, second = np.triu_indices(k, 1)
     order = np.argsort(-score)
@@ -845,7 +858,8 @@ def analyse(a):
           "makes any of them so strong. False: share of false finds among this one and the stronger ones.")
     print(f"{'':<50}{'measured':>16}{'likely':>8}{'corrected':>11}{'false':>7}")
     for rank, at in enumerate(order[:10]):
-        print(f"{names[first[at]] + ' x ' + names[second[at]]:<50}{g[at]:>+8.2f} +/-{1.96 * g_se[at]:>4.1f}{belief.mean[k + at]:>+8.2f}"
+        i = observed[at]
+        print(f"{names[first[i]] + ' x ' + names[second[i]]:<50}{g[at]:>+8.2f} +/-{1.96 * g_se[at]:>4.1f}{belief.mean[k + i]:>+8.2f}"
               f"{min(1, p[rank] * len(p)):>11.2f}{q[rank]:>7.2f}")
 
     def show(text, chosen):
@@ -931,6 +945,8 @@ def main():
     r.add_argument("--tc", default="5+0.05")
     r.add_argument("--node-time", type=int, default=4000, help="nodes per millisecond and thread, both sides")
     r.add_argument("--real-clock", action="store_true", help="the wall clock instead, one game a core: for rules of the time management")
+    r.add_argument("--every-cpu", action="store_true", help="with --real-clock and one thread: a game on every CPU, two to a core where a core has two. "
+                   "Both sides share their core with the same neighbours, so it is fair, but each thinks with fewer nodes")
     r.add_argument("--threads", type=int, default=1, help="of each engine, for rules of the helper threads")
     r.add_argument("--flip", type=float, default=0.75, help="chance that a switch differs between the sides")
     r.add_argument("--on", default="", help="switches that are on where they do not differ, by commas")
