@@ -2222,7 +2222,7 @@ impl Worker {
         let s = ply + SS;
         let former = self.stack[s].former_pv && !pv_node;
         let (bar, share) = if x_test() != 0 {
-            (e.score - depth * (se_margin() + se_former() * former as i32) / 16, se_share())
+            (e.score - depth * (se_margin() + se_former() * former as i32) / 16, se_share() - self.aid(aid_test()))
         } else {
             let trust = (e.depth - depth).clamp(-3, 3);
             let lead = (e.score - beta).clamp(-128, 128);
@@ -2527,7 +2527,7 @@ impl Worker {
             // estimate, does not.)
             if x_reverse() != 0 {
                 if in_time && !must_move && eval < MATE_IN_MAX && beta > -MATE_IN_MAX && (eval > own_eval || raw_eval >= beta) {
-                    let margin = rfp_margin() * depth + rfp_curve() * depth * depth / 16
+                    let margin = (rfp_margin() - self.aid(aid_reverse())) * depth + rfp_curve() * depth * depth / 16
                         - rfp_better() * improving as i32
                         + rfp_quiet() * (!tt_move.is_none() && !tt_move.is_noisy()) as i32
                         + rfp_former() * former_pv as i32;
@@ -2581,7 +2581,7 @@ impl Worker {
             {
                 let left = if x_null() != 0 {
                     let more = ((eval - beta) * PLY / nmp_lead_div()).min(nmp_most());
-                    depth - (nmp_base() + depth * nmp_slope() + more) / PLY
+                    depth - (nmp_base() + self.aid(aid_null()) + depth * nmp_slope() + more) / PLY
                 } else {
                     let more = ((m_eval - beta) * PLY / m_nmp_eval_div()).min(m_nmp_most());
                     let r = m_nmp_base() + self.aid(aid_null()) + depth * m_nmp_slope() + more + m_nmp_men() * men(pos) / 8;
@@ -2729,12 +2729,12 @@ impl Worker {
                 // Alone: extend, more the further the others fell short.
                 gap = short;
                 let mut slack = if pv_node { either(x_test(), se_pv(), m_se_pv()) } else { 0 };
-                let (mut second, mut third) = (se_second(), se_third());
+                let (mut second, mut third) = (se_second() + self.aid(aid_second()), se_third());
                 if x_test() == 0 {
                     slack -= m_se_doubt() * doubt / 64;
                     (second, third) = (m_se_second() + self.aid(aid_second()), m_se_third());
                 }
-                let ramp = |full: i32| ((short - slack) * PLY / (full + 1)).clamp(0, PLY);
+                let ramp = |full: i32| ((short - slack) * PLY / (full + 1).max(1)).clamp(0, PLY);
                 extension = PLY;
                 if self.stack[s].extended < either(x_test(), se_most(), m_se_most()) {
                     extension += ramp(second) + ramp(third);
@@ -2772,6 +2772,7 @@ impl Worker {
                 node -= eff_in_check() * in_check as i32;
                 node += eff_worse() * !improving as i32;
                 node += eff_gap() * gap.min(eff_gap_most()) / 128;
+                node += self.aid(aid_effort());
                 (node, mark)
             } else {
                 let mark = m_eff_pv() * pv + former * (m_eff_ttpv() + m_eff_ttpv_score() * scored + m_eff_ttpv_depth() * deep);
@@ -2819,7 +2820,9 @@ impl Worker {
         // Quiets after this many are left out, sooner where the evaluation falls. (In
         // check none is known. Stockfish 7 to 10 had this idea too.)
         let few = if x_count() != 0 {
-            let few = (lmp_base() + depth * depth) * lmp_mul() / 100;
+            // Three quarters: the helpers' constant was found beside a multiplier that
+            // another one (96 of 128) weighs again.
+            let few = (lmp_base() + depth * depth) * (lmp_mul() - self.aid(aid_count()) * 3 / 4) / 100;
             few * if improving | in_check { 100 } else { lmp_worse() } / 100
         } else {
             let few = (m_lmp_base() + depth * depth) * (m_lmp_mul() - self.aid(aid_count())) / 100;
@@ -2949,7 +2952,7 @@ impl Worker {
                     // So far below alpha that no quiet move of this depth makes it good.
                     let in_vain = hopes
                         && if x_hope() != 0 {
-                            alpha - own_eval >= fut_base() + fut_mult() * reach / PLY
+                            alpha - own_eval >= fut_base() - self.aid(aid_futility()) + fut_mult() * reach / PLY
                         } else {
                             near && m_static + m_fut_base() - self.aid(aid_futility())
                                 + m_fut_mult() * reach / PLY
@@ -2968,7 +2971,9 @@ impl Worker {
                         continue;
                     }
                     let too_bad = if x_hope() != 0 {
-                        hist < -hist_prune() * (reach / 64) / (PLY / 64) - hist_spare() - promise_spare() * fell_short(promise)
+                        hist < -hist_prune() * (reach / 64) / (PLY / 64)
+                                - (hist_spare() - self.aid(aid_history()))
+                                - promise_spare() * fell_short(promise)
                     } else {
                         near && hist
                             < -m_hist_prune() * (reach / 64) / (PLY / 64)
